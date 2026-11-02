@@ -1,0 +1,38 @@
+[project]
+name = "yojana-sahayak"
+version = "0.1.0"
+description = "Multilingual assistant for Indian government schemes, with cited answers (RAG)."
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+# Dependencies are added in the step that first needs them (docling, FlagEmbedding,
+# qdrant-client, groq come in steps 2-4).
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "structlog>=24.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "httpx>=0.27",   # required by FastAPI's TestClient
+    "ruff>=0.5",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Data: downloaded sources, generated artifacts and local vector store
+data/raw/**
+!data/raw/.gitkeep
+data/processed/**
+!data/processed/.gitkeep
+data/quarantine/**
+!data/quarantine/.gitkeep
+data/reports/**
+!data/reports/.gitkeep
+data/qdrant/
+*.lock.pid
+
+# Model caches (if pointed inside the repo)
+.cache/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
