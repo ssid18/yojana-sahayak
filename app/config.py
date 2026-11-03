@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -73,8 +73,12 @@ class Settings(BaseSettings):
     embedding_device: str = "cpu"
     embedding_batch_size: int = 8
 
-    # --- Retrieval ---
-    retrieval_top_k: int = 8
+    # --- Retrieval (step 4, dense only) ---
+    retrieval_top_k: int = 8  # final passages given to the LLM
+    # Unscoped / multi-scheme questions: top N per scheme_id, then merged; every scheme
+    # queried keeps at least `retrieval_min_per_scheme` chunks in the final set.
+    retrieval_per_scheme_k: int = 3
+    retrieval_min_per_scheme: int = 1
 
     # --- LLM ---
     llm_provider: Literal["groq"] = "groq"
@@ -82,7 +86,17 @@ class Settings(BaseSettings):
     groq_model: str = "openai/gpt-oss-120b"
     llm_temperature: float = 0.0
     llm_timeout_s: float = 30.0
-    llm_max_retries: int = 3
+    llm_max_retries: int = 3  # transport retries (429/5xx/network), not answer retries
+    llm_reasoning_effort: Literal["low", "medium", "high"] = "medium"
+    llm_max_completion_tokens: int = 2048
+
+    @model_validator(mode="after")
+    def _retrieval_limits(self) -> "Settings":
+        if not (1 <= self.retrieval_min_per_scheme <= self.retrieval_per_scheme_k):
+            raise ValueError("need 1 <= retrieval_min_per_scheme <= retrieval_per_scheme_k")
+        if self.retrieval_per_scheme_k > self.retrieval_top_k:
+            raise ValueError("retrieval_per_scheme_k must not exceed retrieval_top_k")
+        return self
 
     @field_validator("data_dir", "qdrant_path")
     @classmethod
