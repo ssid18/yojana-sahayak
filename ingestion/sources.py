@@ -7,6 +7,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 SchemeId = Literal["pm_kisan", "pm_jay", "pmay_g", "pmay_u"]
+# Display names used in chunk context headers.
+SCHEME_NAMES: dict[str, str] = {
+    "pm_kisan": "PM-KISAN",
+    "pm_jay": "Ayushman Bharat PM-JAY",
+    "pmay_g": "PMAY-G (Pradhan Mantri Awaas Yojana - Gramin)",
+    "pmay_u": "PMAY-U 2.0 (Pradhan Mantri Awas Yojana - Urban 2.0)",
+}
 DocType = Literal["guideline", "faq", "supplementary"]
 # approved: may be indexed once its parse/gate results are reviewed.
 # hold: downloaded and parsed for review only; never indexed until changed to approved.

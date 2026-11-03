@@ -1,7 +1,7 @@
 """Application settings, loaded from environment variables and `.env`.
 
 Relative paths are resolved against the project root, so scripts behave the same
-no matter which directory they are run from. Chunking settings are added in step 3.
+no matter which directory they are run from.
 """
 
 from functools import lru_cache
@@ -59,8 +59,17 @@ class Settings(BaseSettings):
     qdrant_api_key: SecretStr | None = None
     qdrant_collection: str = "scheme_chunks"
 
+    # --- Chunking (D8) ---
+    chunk_max_tokens: int = 400  # body tokens per chunk (context header not counted)
+    table_intro_max_tokens: int = 80  # longest caption/intro line kept with a table
+    heading_max_tokens: int = 25  # longer "headings" are mis-detected paragraphs -> prose
+    tiny_section_tokens: int = 50  # sibling sections below this are merged (up to the budget)
+    list_overflow_ratio: float = 0.10  # a list + its lead-in may exceed the budget by this much
+
     # --- Embeddings ---
     embedding_model: str = "BAAI/bge-m3"
+    # Pinned Hugging Face revision: tokenizer (chunk boundaries) and weights must not drift.
+    embedding_revision: str = "5617a9f61b028005a4858fdac845db406aefb181"
     embedding_device: str = "cpu"
     embedding_batch_size: int = 8
 

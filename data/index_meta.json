@@ -1,0 +1,16 @@
+{
+  "embedding_model": "BAAI/bge-m3",
+  "embedding_revision": "5617a9f61b028005a4858fdac845db406aefb181",
+  "dense": {
+    "name": "dense",
+    "size": 1024,
+    "distance": "cosine"
+  },
+  "sparse": {
+    "name": "sparse",
+    "weights": "BGE-M3 lexical weights (token id -> weight)"
+  },
+  "collection": "scheme_chunks",
+  "qdrant": "local:data/qdrant",
+  "chunker_version": 1
+}

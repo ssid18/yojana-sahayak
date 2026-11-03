@@ -9,7 +9,14 @@ from pydantic import BaseModel
 
 from ingestion.quality_gate import GateResult
 
-DocOutcome = Literal["passed", "passed_with_warnings", "quarantined", "not_downloaded", "unchanged"]
+DocOutcome = Literal[
+    "passed",
+    "passed_with_warnings",
+    "quarantined",
+    "not_downloaded",
+    "unchanged",
+    "kept_previous_docling",  # re-parse was worse; the earlier Docling output was kept
+]
 
 
 class DocReport(BaseModel):

@@ -158,3 +158,86 @@ def test_include_hold_reports_groups_separately_and_never_changes_status(
     assert "| a | pmay_u |" in approved_section and "| h | pmay_u |" not in approved_section
     assert "| h | pmay_u |" in held_section.split("## Details")[0]
     assert "### h (HOLD)" in markdown
+
+
+# ---------------------------------------------------------------- keep a good Docling parse
+
+
+def docling_named(path, ocr, timeout_s):  # noqa: ANN001, ANN201
+    # Stands in for Docling in tests (no models): PyMuPDF output labelled "docling".
+    return parse_with_pymupdf(path, ocr, timeout_s)
+
+
+def docling_fails(path, ocr, timeout_s):  # noqa: ANN001, ANN201
+    raise RuntimeError("simulated docling timeout")
+
+
+DOCLING_OK = (("docling", docling_named),)
+DOCLING_FALLS_BACK = (("docling", docling_fails), ("pymupdf", parse_with_pymupdf))
+ALL_FAIL = (("docling", docling_fails),)
+
+
+def _parsed(settings: Settings, doc_id: str) -> dict:
+    return json.loads(
+        (settings.processed_dir / doc_id / "v1" / "parsed.json").read_text(encoding="utf-8")
+    )
+
+
+def test_fallback_reparse_keeps_previous_docling_output(settings: Settings) -> None:
+    doc = source("doc")
+    add_doc(settings, doc, [FILLER, FILLER])
+    parse_documents(settings, [doc], DOCLING_OK)
+    gate_before = (settings.processed_dir / "doc" / "v1" / "gate.json").read_bytes()
+
+    (report,) = parse_documents(settings, [doc], DOCLING_FALLS_BACK)
+
+    assert report.outcome == "kept_previous_docling"
+    assert "kept_previous_docling" in [i.code for i in report.gate.warnings]
+    assert _parsed(settings, "doc")["parser"] == "docling"  # not overwritten
+    assert (settings.processed_dir / "doc" / "v1" / "gate.json").read_bytes() == gate_before
+
+
+def test_failed_reparse_keeps_previous_docling_output(settings: Settings) -> None:
+    doc = source("doc")
+    add_doc(settings, doc, [FILLER, FILLER])
+    parse_documents(settings, [doc], DOCLING_OK)
+
+    (report,) = parse_documents(settings, [doc], ALL_FAIL)
+
+    assert report.outcome == "kept_previous_docling"
+    assert _parsed(settings, "doc")["parser"] == "docling"
+    assert not (settings.quarantine_dir / "doc").exists()
+
+
+def test_fallback_without_previous_docling_is_written_normally(settings: Settings) -> None:
+    doc = source("doc")
+    add_doc(settings, doc, [FILLER, FILLER])
+
+    (report,) = parse_documents(settings, [doc], DOCLING_FALLS_BACK)
+
+    assert report.outcome == "passed_with_warnings"
+    assert _parsed(settings, "doc")["parser"] == "pymupdf"
+
+
+def test_previous_docling_of_a_different_file_is_not_kept(settings: Settings) -> None:
+    doc = source("doc")
+    add_doc(settings, doc, [FILLER, FILLER])
+    parse_documents(settings, [doc], DOCLING_OK)
+    add_doc(settings, doc, [FILLER, FILLER, FILLER])  # new file content, re-registered
+
+    (report,) = parse_documents(settings, [doc], DOCLING_FALLS_BACK)
+
+    assert report.outcome == "passed_with_warnings"
+    parsed = _parsed(settings, "doc")
+    assert parsed["parser"] == "pymupdf" and parsed["pdf_page_count"] == 3
+
+
+def test_new_docling_parse_replaces_previous_docling_parse(settings: Settings) -> None:
+    doc = source("doc")
+    add_doc(settings, doc, [FILLER, FILLER])
+    parse_documents(settings, [doc], DOCLING_OK)
+
+    (report,) = parse_documents(settings, [doc], DOCLING_OK)
+
+    assert report.outcome == "passed"
+    assert _parsed(settings, "doc")["parser"] == "docling"

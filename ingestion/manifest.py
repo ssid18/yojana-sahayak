@@ -1,8 +1,8 @@
 """Read side of `data/manifest.csv` (one row per indexed doc_id + version, §7).
 
-Rows are written by the indexer in step 3, only after a version's chunks are stored.
-Step 2 uses the manifest to work out the next version number and to detect
-duplicate content across different doc_ids.
+Rows are written by the indexer only after a version's chunks are stored and marked
+current (D4). Parsing uses the manifest to work out the next version number and to
+detect duplicate content across different doc_ids.
 """
 
 import csv
@@ -32,6 +32,22 @@ def load_manifest(path: Path) -> list[ManifestRow]:
         return []
     with path.open(newline="", encoding="utf-8") as f:
         return [ManifestRow(**row) for row in csv.DictReader(f)]
+
+
+def append_row(path: Path, row: ManifestRow) -> bool:
+    """Add a (doc_id, version) row; False if it is already there. Written atomically."""
+    rows = load_manifest(path)
+    if any(r.doc_id == row.doc_id and r.version == row.version for r in rows):
+        return False
+    rows.append(row)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".csv.tmp")
+    with tmp.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=COLUMNS, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(r.model_dump() for r in sorted(rows, key=lambda r: (r.doc_id, r.version)))
+    tmp.replace(path)
+    return True
 
 
 def current_row(rows: Iterable[ManifestRow], doc_id: str) -> ManifestRow | None:
