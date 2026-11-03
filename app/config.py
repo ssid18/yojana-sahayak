@@ -1,8 +1,7 @@
 """Application settings, loaded from environment variables and `.env`.
 
 Relative paths are resolved against the project root, so scripts behave the same
-no matter which directory they are run from. Settings for ingestion thresholds and
-chunking are added in the steps that introduce them.
+no matter which directory they are run from. Chunking settings are added in step 3.
 """
 
 from functools import lru_cache
@@ -30,6 +29,27 @@ class Settings(BaseSettings):
 
     # --- Data paths ---
     data_dir: Path = Path("data")
+
+    # --- Ingestion: download ---
+    download_timeout_s: float = 60.0
+    download_max_mb: int = 100
+
+    # --- Ingestion: parsing ---
+    # Per document; on timeout PyMuPDF takes over. 900 s was too tight for the 158-page
+    # PMAY-G framework on a busy CPU (one run took ~12 min, the next timed out).
+    docling_timeout_s: float = 1800.0
+
+    # --- Ingestion: quality gate (§7) ---
+    # A page with fewer non-whitespace characters than this counts as empty.
+    gate_empty_page_min_chars: int = 20
+    # Hard failure above this share of empty pages; any empty page below it is a warning.
+    gate_max_empty_page_ratio: float = 0.10
+    # Hard failure if average non-whitespace characters per page is below this.
+    gate_min_chars_per_page: int = 200
+    # Share of Devanagari among all letters: at/above `hindi_only` -> hard failure
+    # (Hindi-only docs are excluded in week 1); at/above `bilingual` -> warning.
+    gate_hindi_only_ratio: float = 0.5
+    gate_bilingual_ratio: float = 0.05
 
     # --- Qdrant ---
     # Local (embedded) mode uses `qdrant_path`. Setting `qdrant_url` switches to a

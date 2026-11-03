@@ -12,12 +12,14 @@ dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
     "structlog>=24.1",
+    "httpx>=0.27",      # downloads; also used by FastAPI's TestClient
+    "pymupdf>=1.24",
+    "docling>=2.0",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.2",
-    "httpx>=0.27",   # required by FastAPI's TestClient
     "ruff>=0.5",
 ]
 
@@ -36,3 +38,4 @@ extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501"]  # line length is handled by `ruff format`; long string literals are allowed
