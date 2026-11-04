@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     # PMAY-G framework on a busy CPU (one run took ~12 min, the next timed out).
     docling_timeout_s: float = 1800.0
 
-    # --- Ingestion: quality gate (§7) ---
+    # --- Ingestion: quality gate ---
     # A page with fewer non-whitespace characters than this counts as empty.
     gate_empty_page_min_chars: int = 20
     # Hard failure above this share of empty pages; any empty page below it is a warning.
@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     qdrant_api_key: SecretStr | None = None
     qdrant_collection: str = "scheme_chunks"
 
-    # --- Chunking (D8) ---
+    # --- Chunking ---
     chunk_max_tokens: int = 400  # body tokens per chunk (context header not counted)
     table_intro_max_tokens: int = 80  # longest caption/intro line kept with a table
     heading_max_tokens: int = 25  # longer "headings" are mis-detected paragraphs -> prose

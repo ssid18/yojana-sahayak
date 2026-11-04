@@ -1,4 +1,4 @@
-"""Ask a question; get a cited answer plus the integrity result (developer CLI, §11).
+"""Ask a question; get a cited answer plus the integrity result (developer CLI).
 
     uv run python scripts/ask.py "What are the income limits under PMAY-U 2.0?"
     uv run python scripts/ask.py --scheme pmay_g "Which households are deleted?"

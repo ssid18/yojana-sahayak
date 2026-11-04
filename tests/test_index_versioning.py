@@ -1,4 +1,4 @@
-"""Indexing order (D4), versioning, idempotency and verify — fake embedder, temp Qdrant.
+"""Indexing order, versioning, idempotency and verify — fake embedder, temp Qdrant.
 
 No model is loaded and nothing is downloaded: `FakeEmbedder` makes deterministic
 vectors from the text, and Qdrant runs in local mode in a temp directory.

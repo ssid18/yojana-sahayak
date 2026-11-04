@@ -1,12 +1,12 @@
 """Qdrant access shared by indexing and (step 4) retrieval.
 
-- Local embedded mode (`data/qdrant/`) unless `QDRANT_URL` is set (D10). Local storage
+- Local embedded mode (`data/qdrant/`) unless `QDRANT_URL` is set. Local storage
   is locked by qdrant-client's own lock file (`data/qdrant/.lock`), so a second process
   fails immediately with `StorageLockedError` instead of corrupting the store.
 - One collection with named vectors: `dense` (1024, cosine) and `sparse` (BGE-M3
   lexical weights). An existing collection with a different layout is an error, never
   silently recreated.
-- `ChunkPayload` is the payload schema (§7); payloads are validated on write and read.
+- `ChunkPayload` is the payload schema; payloads are validated on write and read.
 """
 
 import uuid
@@ -20,7 +20,7 @@ from app.config import Settings
 from app.embeddings.bge_m3 import DENSE_DIM
 
 DENSE, SPARSE = "dense", "sparse"
-# Fixed namespace: point id = uuid5(namespace, chunk_id) (D3). Never change it.
+# Fixed namespace: point id = uuid5(namespace, chunk_id). Never change it.
 POINT_NAMESPACE = uuid.UUID("6f1d4c1e-3b0a-5e7f-9a51-7c2d8e4b9f10")
 
 

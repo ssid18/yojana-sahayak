@@ -1,4 +1,4 @@
-"""Ingestion quality gate (context.md §7).
+"""Ingestion quality gate.
 
 Every check is an explicit function returning (hard_failures, warnings). A document
 passes only if there are no hard failures; warnings are indexed but reported.

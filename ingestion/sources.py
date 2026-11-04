@@ -1,4 +1,4 @@
-"""Load and validate the human-curated source list (`data/sources.csv`, context.md §7)."""
+"""Load and validate the human-curated source list (`data/sources.csv`)."""
 
 import csv
 from pathlib import Path

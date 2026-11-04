@@ -1,4 +1,4 @@
-"""Embed reviewed chunks and write them to Qdrant (§7, D3, D4, D16).
+"""Embed reviewed chunks and write them to Qdrant.
 
 Per document, in this order:
 1. Rebuild the chunks and require them to equal the reviewed dry-run file

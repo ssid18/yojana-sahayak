@@ -8,7 +8,7 @@ python -m ingestion.run parse [--doc ID ...] [--include-hold]
 
 python -m ingestion.run chunk [--doc ID ...]          # dry run: chunks + report only
 python -m ingestion.run fetch-model                   # BGE-M3 weights, pinned revision
-python -m ingestion.run index [--doc ID ...] [--rechunk]  # embed + write Qdrant (D4)
+python -m ingestion.run index [--doc ID ...] [--rechunk]  # embed + write Qdrant
 python -m ingestion.run verify [--doc ID ...]         # read-only index checks
 """
 

@@ -1,4 +1,4 @@
-"""LLM provider interface + Groq implementation (context.md §8, D11, D12).
+"""LLM provider interface + Groq implementation.
 
 - Structured output only: `response_format` = strict JSON schema (constrained decoding).
   Groq documents strict mode for openai/gpt-oss-120b and -20b; streaming and tool use

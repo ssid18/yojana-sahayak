@@ -82,7 +82,7 @@ class Embedder(Protocol):
 
 
 class BGEM3Embedder:
-    """BGE-M3 via FlagEmbedding, CPU / fp32 by default (D9)."""
+    """BGE-M3 via FlagEmbedding, CPU / fp32 by default."""
 
     def __init__(self, settings: Settings, max_length: int = 2048) -> None:
         from FlagEmbedding import BGEM3FlagModel

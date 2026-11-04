@@ -1,4 +1,4 @@
-"""Chunking rules (D8 + step 3 decisions). Fake word-count tokenizer: no model, no download."""
+"""Chunking rules. Fake word-count tokenizer: no model, no download."""
 
 import csv
 

@@ -2,7 +2,7 @@
 
 A multilingual (Hindi / Hinglish / English) assistant that helps people find Indian
 government schemes they may be eligible for, with every answer cited to the official
-source. See [context.md](context.md) for goals, architecture and the plan.
+source.
 
 > **Status:** Week 1, step 1 (project skeleton). Only a `/health` endpoint exists so far.
 

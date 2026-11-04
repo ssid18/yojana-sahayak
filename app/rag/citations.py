@@ -1,13 +1,13 @@
-"""Deterministic citation integrity checks, run on every answer (context.md §11).
+"""Deterministic citation integrity checks, run on every answer.
 
-An answer is rejected if any of these hold (§11, unchanged):
+An answer is rejected if any of these hold:
   R1 A factual sentence has no citation.
   R2 A cited chunk_id doesn't exist.
   R3 A cited chunk_id wasn't in this request's retrieved set (this also covers chunks
      from another scheme or an unrelated document version).
   R4 A cited chunk has is_current=false.
   R5 A cited chunk's document version isn't the current version in the manifest.
-Scheme rule (§11, approved for step 4):
+Scheme rule:
   S1 All citations within one sentence must share one scheme_id.
   S2 A scheme label the model wrote at the start of a sentence must match the scheme
      derived from its citations (otherwise the sentence is rejected).

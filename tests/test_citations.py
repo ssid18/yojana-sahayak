@@ -1,4 +1,4 @@
-"""Citation integrity rules (§11): R1-R5, scheme rule S1/S2, labels, W1 warning."""
+"""Citation integrity rules: R1-R5, scheme rule S1/S2, labels, W1 warning."""
 
 from app.models import RAGAnswer
 from app.rag.citations import apply_labels, validate_answer

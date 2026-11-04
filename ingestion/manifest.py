@@ -1,7 +1,7 @@
-"""Read side of `data/manifest.csv` (one row per indexed doc_id + version, §7).
+"""Read side of `data/manifest.csv` (one row per indexed doc_id + version).
 
 Rows are written by the indexer only after a version's chunks are stored and marked
-current (D4). Parsing uses the manifest to work out the next version number and to
+current. Parsing uses the manifest to work out the next version number and to
 detect duplicate content across different doc_ids.
 """
 

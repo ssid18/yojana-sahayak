@@ -1,4 +1,4 @@
-"""Answer pipeline (§11): retry once, drop failing sentences, abstain, labels, warnings."""
+"""Answer pipeline: retry once, drop failing sentences, abstain, labels, warnings."""
 
 from datetime import date
 

@@ -1,4 +1,4 @@
-"""Baseline RAG answer: retrieve -> generate (strict JSON) -> validate -> recover (§11).
+"""Baseline RAG answer: retrieve -> generate (strict JSON) -> validate -> recover.
 
 Sequence:
 0. Question names only schemes with nothing indexed (e.g. pm_jay) -> abstain, no LLM.

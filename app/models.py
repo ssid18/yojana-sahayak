@@ -1,4 +1,4 @@
-"""Shared Pydantic models for answers (context.md §11).
+"""Shared Pydantic models for answers.
 
 `RAGAnswer` / `AnswerSentence` are exactly the structured output the LLM must return.
 `RAG_ANSWER_SCHEMA` is the same shape as a strict JSON schema for the provider

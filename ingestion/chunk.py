@@ -1,4 +1,4 @@
-"""Section-aware chunking (context.md §7, D8).
+"""Section-aware chunking.
 
 Rules:
 - A chunk never crosses a heading. Consecutive headings form one section path
@@ -350,7 +350,7 @@ class _Builder:
 
     def flush_prose(self) -> None:
         """Pack pending prose into chunks of at most max_tokens. A list with its lead-in
-        may run to list_max_tokens so it stays in one chunk (see context.md §7)."""
+        may run to list_max_tokens so it stays in one chunk."""
         if not self.pending:
             return
         segments = self._segments(self.pending)

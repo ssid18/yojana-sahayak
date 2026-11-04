@@ -11,7 +11,7 @@ Per-scheme retrieval: top `per_scheme_k` per scheme_id, then `merge_per_scheme`:
 scheme's best `min_per_scheme` chunks are always kept, remaining slots up to `top_k`
 are filled by global score. Cosine scores from one model/collection are comparable.
 
-Indexed schemes = scheme_ids with a current row in data/manifest.csv (D4).
+Indexed schemes = scheme_ids with a current row in data/manifest.csv.
 """
 
 import time
