@@ -89,3 +89,82 @@ def test_api_key_never_appears_in_errors() -> None:
 def test_missing_key_is_a_clear_error() -> None:
     with pytest.raises(LLMError, match="GROQ_API_KEY is not set"):
         GroqProvider(Settings(_env_file=None, groq_api_key=None))
+
+
+# ---------------------------------------------------------------- rate-limit headers
+
+RATE_HEADERS = {
+    "x-ratelimit-limit-requests": "1000",
+    "x-ratelimit-limit-tokens": "8000",
+    "x-ratelimit-remaining-requests": "993",
+    "x-ratelimit-remaining-tokens": "4210",
+    "x-ratelimit-reset-requests": "10m4.32s",
+    "x-ratelimit-reset-tokens": "28.4s",
+    "x-request-id": "req_unrelated_123",
+    "set-cookie": "session=should_never_be_logged",
+}
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict]] = []
+
+    def info(self, event: str, **kw) -> None:
+        self.events.append((event, kw))
+
+
+@pytest.fixture
+def recorder(monkeypatch: pytest.MonkeyPatch) -> Recorder:
+    import app.llm.provider as provider_module
+
+    rec = Recorder()
+    monkeypatch.setattr(provider_module, "log", rec)
+    return rec
+
+
+def test_rate_limit_headers_are_logged_and_returned(recorder: Recorder) -> None:
+    p, _ = provider(lambda r: httpx.Response(200, json=OK_BODY, headers=RATE_HEADERS))
+    resp = call(p)
+    (info,) = resp.rate_limits
+    assert info == {
+        "status": "200",
+        "limit_requests": "1000",
+        "limit_tokens": "8000",
+        "remaining_requests": "993",
+        "remaining_tokens": "4210",
+        "reset_requests": "10m4.32s",
+        "reset_tokens": "28.4s",
+        "retry_after": "unavailable",  # only sent with 429
+    }
+    ((event, logged),) = recorder.events
+    assert event == "groq_rate_limit" and logged["remaining_tokens"] == "4210"
+    text = repr(recorder.events)
+    for secret in (FAKE_KEY, "Bearer", "authorization", "session=", "req_unrelated", '"q"'):
+        assert secret not in text  # no credentials, auth header, unrelated headers or body
+
+
+def test_missing_rate_limit_headers_are_unavailable(recorder: Recorder) -> None:
+    p, _ = provider(lambda r: httpx.Response(200, json=OK_BODY))
+    (info,) = call(p).rate_limits
+    assert set(info.values()) == {"200", "unavailable"}
+    assert len(recorder.events) == 1
+
+
+def test_every_attempt_is_observed_including_429_and_network_errors(recorder: Recorder) -> None:
+    responses = [
+        httpx.Response(429, headers={**RATE_HEADERS, "retry-after": "3"}),
+        httpx.Response(200, json=OK_BODY, headers=RATE_HEADERS),
+    ]
+    p, _ = provider(lambda r: responses.pop(0))
+    first, second = call(p).rate_limits
+    assert (first["status"], first["retry_after"]) == ("429", "3")
+    assert second["status"] == "200" and len(recorder.events) == 2
+
+    def boom(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
+    p, _ = provider(boom, llm_max_retries=0)
+    with pytest.raises(LLMError):
+        call(p)
+    assert recorder.events[-1][1]["status"] == "no_response"
+    assert recorder.events[-1][1]["remaining_tokens"] == "unavailable"

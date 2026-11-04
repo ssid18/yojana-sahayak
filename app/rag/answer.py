@@ -10,6 +10,10 @@ Sequence:
    sentences. Re-check; if no factual sentence remains -> abstain.
 Warnings (W1) are recorded for the developer view and never change the outcome.
 Source links come from indexed payloads (`source_url#page=<page_start>`), never the LLM.
+5. Only for an answered result, after validation: attach the owner-written
+   `staleness_notice` (sources.csv) of each distinct cited document, once. Notices are
+   shown before the answer sentences. They are application output, not model output,
+   and play no part in validation.
 """
 
 import time
@@ -35,8 +39,8 @@ from app.retrieval.schemes import SCHEME_LABELS
 from ingestion.manifest import ManifestRow
 from ingestion.sources import SCHEME_NAMES
 
-PROMPT_VERSION = "answer_v1"
-PROMPT_PATH = Path(__file__).resolve().parents[1] / "prompts" / f"{PROMPT_VERSION}.md"
+PROMPT_DIR = Path(__file__).resolve().parents[1] / "prompts"
+DEFAULT_PROMPT_VERSION = "answer_v2"
 ABSTAIN_MESSAGE = "I can't answer this from the documents indexed so far."
 
 _FEEDBACK = {
@@ -65,6 +69,11 @@ class Citation(BaseModel):
     last_checked: str | None  # manifest downloaded_at (date)
 
 
+class SourceNotice(BaseModel):
+    doc_id: str
+    text: str  # from sources.csv `staleness_notice`; deterministic, not LLM output
+
+
 class FinalSentence(BaseModel):
     text: str
     is_factual: bool
@@ -87,6 +96,7 @@ class Attempt(BaseModel):
     reasoning_tokens: int = 0
     finish_reason: str | None = None
     transport_retries: int = 0
+    rate_limits: list[dict[str, str]] = []  # Groq rate-limit headers per HTTP attempt
 
 
 class Dropped(BaseModel):
@@ -113,14 +123,15 @@ class AnswerResult(BaseModel):
     labels_added: list[LabelChange] = []
     labels_rejected: list[Failure] = []
     warnings: list[IntegrityWarning] = []  # developer view only
+    notices: list[SourceNotice] = []  # user-facing, answered results only; shown before the answer
     model: str | None = None
-    prompt_version: str = PROMPT_VERSION
+    prompt_version: str = DEFAULT_PROMPT_VERSION
     timings_ms: dict[str, float] = {}
 
 
-def system_prompt(today: date) -> str:
+def system_prompt(today: date, version: str = DEFAULT_PROMPT_VERSION) -> str:
     labels = ", ".join(f'"{label}:"' for k, label in SCHEME_LABELS.items() if k != "pm_jay")
-    text = PROMPT_PATH.read_text(encoding="utf-8")
+    text = (PROMPT_DIR / f"{version}.md").read_text(encoding="utf-8")
     return text.replace("{today}", today.isoformat()).replace("{labels}", labels)
 
 
@@ -174,9 +185,13 @@ def answer_question(
     scheme: str | None = None,
     top_k: int | None = None,
     today: date | None = None,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
+    notices: dict[str, str] | None = None,
 ) -> AnswerResult:
     started = time.perf_counter()
-    result = AnswerResult(question=question, status="abstained", model=llm.model)
+    result = AnswerResult(
+        question=question, status="abstained", model=llm.model, prompt_version=prompt_version
+    )
     retrieval = retriever.retrieve(question, scheme=scheme, top_k=top_k)
     result.retrieval = retrieval
     result.timings_ms["retrieval"] = retrieval.duration_ms
@@ -192,7 +207,7 @@ def answer_question(
     retrieved_ids = {c.chunk_id for c in retrieval.chunks}
     versions = {doc_id: row.version for doc_id, row in manifest.items()}
     messages = [
-        {"role": "system", "content": system_prompt(today or date.today())},
+        {"role": "system", "content": system_prompt(today or date.today(), prompt_version)},
         {"role": "user", "content": user_message(question, retrieval)},
     ]
     answer: RAGAnswer | None = None
@@ -212,6 +227,7 @@ def answer_question(
             reasoning_tokens=resp.reasoning_tokens,
             finish_reason=resp.finish_reason,
             transport_retries=resp.transport_retries,
+            rate_limits=resp.rate_limits,
         )
         answer, validation, parse_error = None, None, None
         try:
@@ -266,6 +282,7 @@ def answer_question(
 
     _attach_citations(result, labelled, schemes, retrieval, manifest)
     result.status = "answered"
+    result.notices = source_notices(result.citations, notices or {})
     return result
 
 
@@ -317,3 +334,20 @@ def source_link(source_url: str, page: int) -> str | None:
     if not source_url or not source_url.startswith("https://"):
         return None
     return f"{source_url}#page={page}"
+
+
+def source_notices(citations: list[Citation], notices: dict[str, str]) -> list[SourceNotice]:
+    """One notice per distinct cited document that has one, in citation order."""
+    out: list[SourceNotice] = []
+    for c in citations:
+        text = notices.get(c.doc_id, "").strip()
+        if text and all(n.doc_id != c.doc_id for n in out):
+            out.append(SourceNotice(doc_id=c.doc_id, text=text))
+    return out
+
+
+def load_notices(sources_csv: Path) -> dict[str, str]:
+    """doc_id -> staleness_notice from sources.csv (read at answer time)."""
+    from ingestion.sources import load_sources
+
+    return {r.doc_id: r.staleness_notice for r in load_sources(sources_csv) if r.staleness_notice}

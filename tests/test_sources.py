@@ -54,7 +54,7 @@ def test_duplicate_doc_id_rejected(tmp_path: Path) -> None:
 
 
 def test_wrong_columns_rejected(tmp_path: Path) -> None:
-    with pytest.raises(SourcesError, match="missing=\\['notes'\\]"):
+    with pytest.raises(SourcesError, match="missing=\\['staleness_notice'\\]"):
         load_sources(
             write_csv(tmp_path, GOOD_ROW.rsplit(",", 1)[0], header=HEADER.rsplit(",", 1)[0])
         )
@@ -63,3 +63,25 @@ def test_wrong_columns_rejected(tmp_path: Path) -> None:
 def test_project_sources_csv_is_valid() -> None:
     records = load_sources(PROJECT_ROOT / "data" / "sources.csv")
     assert {r.scheme_id for r in records} <= {"pm_kisan", "pm_jay", "pmay_g", "pmay_u"}
+
+
+def test_staleness_notice_column_is_loaded(tmp_path) -> None:  # noqa: ANN001
+    path = tmp_path / "sources.csv"
+    row = {c: "" for c in COLUMNS} | {
+        "doc_id": "doc_a",
+        "scheme_id": "pmay_u",
+        "document_title": "Test",
+        "source_url": "https://example.gov.in/a.pdf",
+        "doc_type": "guideline",
+        "expect_tables": "false",
+        "status": "approved",
+        "staleness_notice": "Test notice, with a comma; and more.",
+    }
+    import csv
+
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerow(row)
+    (record,) = load_sources(path)
+    assert record.staleness_notice == "Test notice, with a comma; and more."

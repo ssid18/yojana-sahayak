@@ -7,6 +7,10 @@
   `LLMError`. These are separate from the single *answer* retry in app/rag/answer.py.
 - The API key is sent only in the Authorization header and never appears in logs,
   exceptions or return values.
+- Rate-limit headers (Groq's documented x-ratelimit-* and retry-after) are read from
+  every response and logged as `groq_rate_limit`; a missing header is recorded as
+  "unavailable". Only these allow-listed headers are read: never credentials, the
+  Authorization header, request bodies or any other header.
 """
 
 import time
@@ -17,9 +21,31 @@ import httpx
 from pydantic import BaseModel
 
 from app.config import Settings
+from app.logging_config import get_logger
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 RETRY_STATUS = {429, 500, 502, 503, 504}
+UNAVAILABLE = "unavailable"
+# Groq's documented rate-limit headers -> short names used in logs and reports.
+RATE_LIMIT_HEADERS = {
+    "x-ratelimit-limit-requests": "limit_requests",  # requests per day
+    "x-ratelimit-limit-tokens": "limit_tokens",  # tokens per minute
+    "x-ratelimit-remaining-requests": "remaining_requests",
+    "x-ratelimit-remaining-tokens": "remaining_tokens",
+    "x-ratelimit-reset-requests": "reset_requests",
+    "x-ratelimit-reset-tokens": "reset_tokens",
+    "retry-after": "retry_after",  # only sent with 429
+}
+log = get_logger(__name__)
+
+
+def rate_limit_info(headers: httpx.Headers | None) -> dict[str, str]:
+    """Allow-listed rate-limit headers; missing ones (or no response) -> "unavailable"."""
+    info: dict[str, str] = {}
+    for header, name in RATE_LIMIT_HEADERS.items():
+        value = headers.get(header) if headers is not None else None
+        info[name] = value.strip()[:40] if value and value.strip() else UNAVAILABLE
+    return info
 
 
 class LLMError(RuntimeError):
@@ -35,6 +61,7 @@ class LLMResponse(BaseModel):
     completion_tokens: int = 0
     reasoning_tokens: int = 0
     transport_retries: int = 0
+    rate_limits: list[dict[str, str]] = []  # one entry per HTTP attempt, incl. 429s
 
 
 class LLMProvider(Protocol):
@@ -77,17 +104,20 @@ class GroqProvider:
             body["include_reasoning"] = False
         headers = {"Authorization": f"Bearer {self._key}"}
         retries = 0
+        observed: list[dict[str, str]] = []
         while True:
             started = time.perf_counter()
             try:
                 resp = self._http.post(GROQ_URL, json=body, headers=headers)
             except httpx.HTTPError as exc:
+                observed.append(self._observe(None, retries))
                 if retries >= self._s.llm_max_retries:
                     raise LLMError(f"Groq request failed: {type(exc).__name__}") from None
                 retries += 1
                 self._sleep(min(2**retries, 30))
                 continue
             latency = time.perf_counter() - started
+            observed.append(self._observe(resp, retries))
             if resp.status_code in RETRY_STATUS and retries < self._s.llm_max_retries:
                 retries += 1
                 self._sleep(self._retry_after(resp, retries))
@@ -108,7 +138,16 @@ class GroqProvider:
                     "reasoning_tokens", 0
                 ),
                 transport_retries=retries,
+                rate_limits=observed,
             )
+
+    def _observe(self, resp: httpx.Response | None, attempt: int) -> dict[str, str]:
+        info = {
+            "status": str(resp.status_code) if resp is not None else "no_response",
+            **rate_limit_info(resp.headers if resp is not None else None),
+        }
+        log.info("groq_rate_limit", model=self.model, http_attempt=attempt + 1, **info)
+        return info
 
     @staticmethod
     def _retry_after(resp: httpx.Response, attempt: int) -> float:

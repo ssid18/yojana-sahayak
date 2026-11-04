@@ -32,6 +32,9 @@ class SourceRecord(BaseModel):
     ocr: bool = False
     status: SourceStatus
     notes: str = ""
+    # User-facing notice appended to answers that cite this document (shown once per
+    # document, only when cited). Owner-written data, never LLM output.
+    staleness_notice: str = ""
 
     @field_validator("source_url")
     @classmethod

@@ -40,7 +40,11 @@ def render(r: AnswerResult) -> str:
     status = r.status.upper()
     if r.status == "abstained":
         status += f" ({r.abstain_source})"
-    out += [f"Status: {status}", "", "Answer:"]
+    out.append(f"Status: {status}")
+    if r.notices:  # answered results only; shown before the answer sentences
+        out += ["", "Source notices (from sources.csv, not model output):"]
+        out += [f"  {n.doc_id}: {n.text}" for n in r.notices]
+    out += ["", "Answer:"]
     if r.status == "answered":
         for s in r.sentences:
             marks = "".join(f"[{n}]" for n in s.citation_numbers)
@@ -101,6 +105,13 @@ def render(r: AnswerResult) -> str:
             f"(reasoning {a.reasoning_tokens}) | finish {a.finish_reason}"
             + (f" | transport retries {a.transport_retries}" if a.transport_retries else "")
         )
+        for rl in a.rate_limits:
+            out.append(
+                f"    rate limit (HTTP {rl['status']}): remaining {rl['remaining_requests']} req "
+                f"/ {rl['limit_requests']} per day, {rl['remaining_tokens']} tok / "
+                f"{rl['limit_tokens']} per min; reset {rl['reset_requests']} (req), "
+                f"{rl['reset_tokens']} (tok); retry-after {rl['retry_after']}"
+            )
         for f in a.failures:
             where = "answer" if f.sentence < 0 else f"sentence {f.sentence + 1}"
             chunk = f" {f.chunk_id}" if f.chunk_id else ""
@@ -127,6 +138,7 @@ def render(r: AnswerResult) -> str:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")  # redirected stdout on Windows defaults to cp1252
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -143,7 +155,7 @@ def main() -> int:
     from app.embeddings.bge_m3 import BGEM3Embedder
     from app.llm.provider import GroqProvider
     from app.logging_config import configure_logging
-    from app.rag.answer import answer_question
+    from app.rag.answer import answer_question, load_notices
     from app.rag.citations import qdrant_lookup
     from app.retrieval.dense import DenseRetriever, ScopeError
     from app.vectorstore import open_client
@@ -175,6 +187,8 @@ def main() -> int:
                     manifest=manifest,
                     scheme=args.scheme,
                     top_k=args.top_k,
+                    prompt_version=settings.llm_prompt_version,
+                    notices=load_notices(settings.sources_csv),  # read at answer time
                 )
             except ScopeError as exc:
                 print(f"ERROR: {exc}")

@@ -164,3 +164,58 @@ def test_provider_error_is_an_error_not_an_answer() -> None:
 def test_source_link_comes_only_from_payload_metadata() -> None:
     assert source_link("https://x.gov.in/a.pdf", 4) == "https://x.gov.in/a.pdf#page=4"
     assert source_link("", 4) is None and source_link("http://x.gov.in/a.pdf", 1) is None
+
+
+# ---------------------------------------------------------------- staleness notices
+
+NOTICE = "Test notice: this test document's stated period has ended."
+NOTICES = {"doc_urban": NOTICE}
+
+
+def test_notice_is_shown_once_when_its_document_is_cited_twice() -> None:
+    r = run(FakeLLM(GOOD), notices=NOTICES)  # GOOD cites u1 and u2, both doc_urban
+    assert r.status == "answered" and len(r.citations) == 2
+    assert [(n.doc_id, n.text) for n in r.notices] == [("doc_urban", NOTICE)]
+
+
+def test_notice_is_not_shown_when_its_document_is_not_cited() -> None:
+    raw = answer_json(("There are three checks.", True, ["g1"]))
+    r = run(FakeLLM(raw), question="Tell me about PMAY", notices=NOTICES)
+    assert r.status == "answered" and r.notices == []
+
+
+def test_notice_is_absent_on_abstention() -> None:
+    llm = FakeLLM(answer_json(abstain=True, reason="not in passages"))
+    r = run(llm, notices=NOTICES)
+    assert r.status == "abstained" and r.notices == []
+    bad = answer_json(("Red car.", True, ["fabricated"]))
+    r = run(FakeLLM(bad, bad), notices=NOTICES)
+    assert r.status == "abstained" and r.notices == []
+
+
+def test_notice_does_not_change_validation() -> None:
+    bad = answer_json(("Members get a blue card.", True, ["u1"]), ("Red car.", True, ["x"]))
+    with_notice = run(FakeLLM(bad, bad), notices=NOTICES)
+    without = run(FakeLLM(bad, bad))
+    assert [a.failures for a in with_notice.attempts] == [a.failures for a in without.attempts]
+    assert with_notice.dropped == without.dropped
+    assert [s.text for s in with_notice.sentences] == [s.text for s in without.sentences]
+    assert NOTICE not in " ".join(s.text for s in with_notice.sentences)  # never in the answer
+
+
+# ---------------------------------------------------------------- prompt versions
+
+
+def test_prompt_version_selects_the_prompt_file() -> None:
+    from app.config import Settings
+    from app.rag.answer import system_prompt
+
+    v1 = system_prompt(date(2026, 11, 3), "answer_v1")
+    v2 = system_prompt(date(2026, 11, 3), "answer_v2")
+    assert "2026-11-03" in v1 and "2026-11-03" in v2 and "{labels}" not in v2
+    assert "exclusion or deletion criteria" in v2 and "exclusion or deletion criteria" not in v1
+    assert "does not establish the current rule" in v2 and "official portal" not in v1
+    assert Settings(_env_file=None).llm_prompt_version == "answer_v2"
+    llm = FakeLLM(GOOD)
+    r = run(llm, prompt_version="answer_v1")
+    assert r.prompt_version == "answer_v1" and llm.calls[0][0]["content"] == v1

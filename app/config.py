@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     llm_max_retries: int = 3  # transport retries (429/5xx/network), not answer retries
     llm_reasoning_effort: Literal["low", "medium", "high"] = "medium"
     llm_max_completion_tokens: int = 2048
+    # Answer prompt in app/prompts/<version>.md (older versions stay in the repo).
+    llm_prompt_version: Literal["answer_v1", "answer_v2"] = "answer_v2"
 
     @model_validator(mode="after")
     def _retrieval_limits(self) -> "Settings":
