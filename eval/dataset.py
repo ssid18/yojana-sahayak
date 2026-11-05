@@ -9,6 +9,8 @@ read-only: it never changes, normalises or rewrites a record and never picks gol
 Gold chunk_ids are checked against the reviewed chunk files of the current document
 versions (`chunks_c<CHUNKER_VERSION>.json`): no Qdrant, no embedding model.
 expected_source_docs are checked against the doc_ids in data/sources.csv.
+--split test passes `authorize_split` first (path outside the repository, then a typed
+confirmation in an interactive terminal), the same gate every eval tool uses.
 
 Errors fail validation (exit code 1); warnings are reported only.
 """
@@ -16,6 +18,7 @@ Errors fail validation (exit code 1); warnings are reported only.
 import argparse
 import hashlib
 import json
+import os
 import sys
 import textwrap
 from collections.abc import Callable, Iterable
@@ -199,8 +202,9 @@ def source_doc_ids(settings: Settings) -> set[str]:
     return {r.doc_id for r in load_sources(settings.sources_csv)}
 
 
-def current_chunk_ids(settings: Settings) -> tuple[set[str], str]:
-    """chunk_ids of the current version of every document in the manifest."""
+def current_chunks(settings: Settings) -> tuple[dict[str, dict], str]:
+    """chunk_id -> chunk record (as written in the reviewed chunk file) for the current
+    version of every document in the manifest, plus a description of the source."""
     from ingestion.chunk import CHUNKER_VERSION
     from ingestion.embed_index import chunks_path
     from ingestion.manifest import current_row, load_manifest
@@ -208,18 +212,24 @@ def current_chunk_ids(settings: Settings) -> tuple[set[str], str]:
     rows = load_manifest(settings.manifest_csv)
     if not rows:
         raise GoldIndexError(f"{settings.manifest_csv} lists no documents")
-    ids: set[str] = set()
+    chunks: dict[str, dict] = {}
     docs = sorted({r.doc_id for r in rows})
     for doc_id in docs:
         row = current_row(rows, doc_id)
         path = chunks_path(settings.processed_dir / doc_id / f"v{row.version}")
         if not path.exists():
             raise GoldIndexError(f"{doc_id} v{row.version}: {path} not found")
-        ids |= {c["chunk_id"] for c in json.loads(path.read_text(encoding="utf-8"))}
+        chunks |= {c["chunk_id"]: c for c in json.loads(path.read_text(encoding="utf-8"))}
     return (
-        ids,
-        f"{len(ids)} current chunks in {len(docs)} documents (chunker_version {CHUNKER_VERSION})",
+        chunks,
+        f"{len(chunks)} current chunks in {len(docs)} documents (chunker_version {CHUNKER_VERSION})",
     )
+
+
+def current_chunk_ids(settings: Settings) -> tuple[set[str], str]:
+    """chunk_ids of the current version of every document in the manifest."""
+    chunks, source = current_chunks(settings)
+    return set(chunks), source
 
 
 # ---------------------------------------------------------------- validation
@@ -559,15 +569,89 @@ def validate_file(path: Path, split: Split, chunk_ids: ChunkIds, doc_ids: DocIds
     return validate_bytes(path.read_bytes(), split, chunk_ids, doc_ids)
 
 
+def inside_repository(path: Path) -> bool:
+    """True if `path`, resolved canonically (relative parts, `..`, symlinks and junctions
+    resolved; case-insensitive where the OS is), lies inside the repository."""
+    target = os.path.normcase(os.path.realpath(path))
+    root = os.path.normcase(os.path.realpath(PROJECT_ROOT))
+    try:
+        return os.path.commonpath([target, root]) == root
+    except ValueError:  # different drives on Windows
+        return False
+
+
 def eval_path(split: Split, file: Path | None) -> Path:
-    """File to validate. The test set has no default location: it lives outside the repo."""
+    """File to read. The test set has no default location: it lives outside the repo.
+    Checks the path only; nothing is opened."""
     if split == "dev":
         return file or DEV_PATH
     if file is None:
         raise ValueError("the test set is kept outside the repository: pass --file <path>")
-    if file.resolve().is_relative_to(PROJECT_ROOT):
+    if inside_repository(file):
         raise ValueError(f"{file} is inside the repository; the test set is kept outside it")
-    return file
+    return Path(os.path.realpath(file))
+
+
+class ConfirmationRefused(RuntimeError):
+    """The typed confirmation for the held-out test split was not given."""
+
+
+def stdin_is_terminal(stream: object | None = None) -> bool:
+    """True only for an interactive terminal. On Windows `isatty()` is also true for the
+    NUL device, so a real console is required as well (GetConsoleMode succeeds)."""
+    stream = sys.stdin if stream is None else stream
+    isatty = getattr(stream, "isatty", None)
+    if not (callable(isatty) and isatty()):
+        return False
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    import msvcrt
+
+    try:
+        handle = msvcrt.get_osfhandle(stream.fileno())
+    except (AttributeError, OSError, ValueError):
+        return False
+    mode = ctypes.c_uint32()
+    return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+
+
+def confirm_test_split(
+    ask: Callable[[str], str] | None = None, is_terminal: Callable[[], bool] | None = None
+) -> None:
+    """Typed confirmation, required before any tool reads the test set.
+
+    Refuses unless stdin is an interactive terminal, so no script or agent can run the
+    test split unattended. Raises ConfirmationRefused unless the answer is exactly "test"
+    (surrounding spaces ignored); end of input or Ctrl-C also refuses.
+    """
+    ask = ask or input  # looked up at call time
+    is_terminal = is_terminal or stdin_is_terminal
+    if not is_terminal():
+        raise ConfirmationRefused(
+            "--split test needs an interactive terminal to confirm; refusing to continue"
+        )
+    try:
+        answer = ask('This uses the held-out TEST set. Type "test" to continue: ')
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer.strip() != "test":
+        raise ConfirmationRefused("test split not confirmed; nothing was read")
+
+
+def authorize_split(split: Split, file: Path | None) -> Path:
+    """The one gate every tool passes before touching an eval split. Reads nothing.
+
+    1. Resolve the supplied path (ValueError if the test split has no --file, or if the
+       canonical path lies inside the repository).
+    2. Test split only: require a real interactive terminal and the typed word "test"
+       (ConfirmationRefused otherwise; EOF and Ctrl-C refuse too).
+    Only after this returns may a tool read the test file or load test-related data.
+    """
+    path = eval_path(split, file)
+    if split == "test":
+        confirm_test_split()
+    return path
 
 
 # ---------------------------------------------------------------- coverage
@@ -662,9 +746,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Wrote {SCHEMA_PATH.relative_to(PROJECT_ROOT).as_posix()}")
         return 0
     try:
-        path = eval_path(args.split, args.file)
+        path = authorize_split(args.split, args.file)  # test: path checks, then confirmation
     except ValueError as exc:
         parser.error(str(exc))
+    except ConfirmationRefused as exc:
+        print(f"Refused: {exc}", file=sys.stderr)
+        return 2
     if not path.is_file():
         parser.error(f"{path} not found")
 

@@ -1,13 +1,18 @@
 """Eval dataset model, schema and validator. Fictional records only; never the real eval files."""
 
+import builtins
 import csv
 import hashlib
 import json
+import os
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import get_args
 
 import pytest
 
+import eval.dataset as dataset_module
 from app.config import PROJECT_ROOT
 from eval.dataset import (
     ANSWERABLE,
@@ -16,15 +21,20 @@ from eval.dataset import (
     LIST_FIELDS,
     SCHEMA_PATH,
     SOURCE_DOCS_REQUIRED,
+    ConfirmationRefused,
     EvalQuestion,
     GoldIndexError,
     Report,
+    confirm_test_split,
     coverage,
     current_chunk_ids,
+    current_chunks,
     eval_path,
+    inside_repository,
     main,
     schema_json,
     source_doc_ids,
+    stdin_is_terminal,
     validate_bytes,
     validate_file,
 )
@@ -554,6 +564,8 @@ def test_current_chunk_ids_reads_only_the_current_versions(settings) -> None:  #
         path.write_text(json.dumps([{"chunk_id": chunk_id}]), encoding="utf-8")
     ids, source = current_chunk_ids(settings)
     assert ids == {B} and source.startswith("1 current chunks in 1 documents")
+    chunks, _ = current_chunks(settings)
+    assert chunks == {B: {"chunk_id": B}}  # full records, current version only
 
 
 def test_checked_in_schema_matches_the_model() -> None:
@@ -569,14 +581,217 @@ def test_test_split_has_no_default_file_and_must_live_outside_the_repo(tmp_path:
     with pytest.raises(ValueError, match="pass --file"):
         eval_path("test", None)
     with pytest.raises(ValueError, match="inside the repository"):
-        eval_path("test", PROJECT_ROOT / "eval" / "test.jsonl")
-    outside = tmp_path / "test.jsonl"
-    assert eval_path("test", outside) == outside
+        eval_path("test", PROJECT_ROOT / "eval" / "held_out.jsonl")
+    outside = tmp_path / "held_out.jsonl"
+    assert eval_path("test", outside) == Path(os.path.realpath(outside))
 
 
-def test_cli_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    good = tmp_path / "t.jsonl"
-    good.write_bytes(to_bytes(abstain(1, id="t001")))
+# Paths below are never created or opened: only resolved. None uses the name test.jsonl.
+IN_REPO = PROJECT_ROOT / "eval" / "held_out.jsonl"
+
+
+def test_relative_and_dotted_paths_cannot_bypass_the_repository_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(PROJECT_ROOT)
+    for path in (
+        Path("eval/held_out.jsonl"),
+        Path("held_out.jsonl"),
+        Path("./eval/../eval/held_out.jsonl"),
+        PROJECT_ROOT / "eval" / ".." / "data" / "held_out.jsonl",
+    ):
+        assert inside_repository(path), path
+        with pytest.raises(ValueError, match="inside the repository"):
+            eval_path("test", path)
+    monkeypatch.chdir(PROJECT_ROOT / "eval")
+    assert inside_repository(Path("..") / "held_out.jsonl")
+    assert not inside_repository(tmp_path / "held_out.jsonl")
+    assert not inside_repository(PROJECT_ROOT.parent / f"{PROJECT_ROOT.name}-copy" / "x.jsonl")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="case-insensitive paths are Windows-specific")
+def test_case_variants_cannot_bypass_the_repository_check() -> None:
+    upper = Path(str(IN_REPO).upper())
+    assert inside_repository(upper)
+    with pytest.raises(ValueError, match="inside the repository"):
+        eval_path("test", upper)
+
+
+def _link_to(target: Path, link: Path) -> bool:
+    """Directory symlink, or a junction on Windows when symlinks need privileges."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        pass
+    if sys.platform == "win32":
+        import _winapi
+
+        try:
+            _winapi.CreateJunction(str(target), str(link))
+            return True
+        except OSError:
+            return False
+    return False
+
+
+def test_links_into_the_repository_cannot_bypass_the_check(tmp_path: Path) -> None:
+    link = tmp_path / "looks_outside"
+    if not _link_to(PROJECT_ROOT / "eval" / "reports", link):
+        pytest.skip("cannot create a directory symlink or junction here")
+    try:
+        sneaky = link / "held_out.jsonl"
+        assert not str(sneaky).startswith(str(PROJECT_ROOT))
+        assert inside_repository(sneaky)
+        with pytest.raises(ValueError, match="inside the repository"):
+            eval_path("test", sneaky)
+    finally:
+        # Removes the link only (never the target's contents).
+        if sys.platform == "win32":
+            os.rmdir(link)
+        else:
+            link.unlink()
+
+
+def test_confirm_test_split_needs_a_terminal_and_the_exact_word() -> None:
+    def must_not_ask(prompt: str) -> str:
+        raise AssertionError("no prompt without a terminal")
+
+    with pytest.raises(ConfirmationRefused, match="interactive terminal"):
+        confirm_test_split(must_not_ask, is_terminal=lambda: False)
+    for answer in ("", "yes", "TEST", "tests", "test please"):
+        with pytest.raises(ConfirmationRefused, match="not confirmed"):
+            confirm_test_split(lambda _prompt, a=answer: a, is_terminal=lambda: True)
+    for interrupt in (EOFError, KeyboardInterrupt):
+
+        def ask(_prompt: str, exc: type[BaseException] = interrupt) -> str:
+            raise exc
+
+        with pytest.raises(ConfirmationRefused, match="not confirmed"):
+            confirm_test_split(ask, is_terminal=lambda: True)
+    prompts: list[str] = []
+    confirm_test_split(lambda p: prompts.append(p) or " test ", is_terminal=lambda: True)
+    assert len(prompts) == 1 and '"test"' in prompts[0]
+
+
+def test_only_a_real_terminal_counts_as_one() -> None:
+    assert not stdin_is_terminal(object())  # no isatty
+    assert not stdin_is_terminal(SimpleNamespace(isatty=lambda: False))
+    # The null device: on Windows isatty() is true for NUL, but it is not a console.
+    with open(os.devnull) as null:
+        assert not stdin_is_terminal(null)
+
+
+def held_out_file(tmp_path: Path) -> Path:
+    """A fictional t-split file outside the repository (never the real test set)."""
+    path = tmp_path / "held" / "t.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(to_bytes(abstain(1, id="t001")))
+    return path
+
+
+def record_file_access(monkeypatch: pytest.MonkeyPatch, events: list) -> None:
+    real_read_bytes, real_is_file = Path.read_bytes, Path.is_file
+
+    def read_bytes(self: Path) -> bytes:
+        events.append(("read", self.name))
+        return real_read_bytes(self)
+
+    def is_file(self: Path) -> bool:
+        events.append(("stat", self.name))
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(Path, "is_file", is_file)
+
+
+@pytest.mark.parametrize("answer", ["", "nope", "TEST", "tests", EOFError, KeyboardInterrupt])
+def test_validator_refuses_the_test_split_without_confirmation(
+    answer: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    held = held_out_file(tmp_path)
+    events: list = []
+    record_file_access(monkeypatch, events)
+    monkeypatch.setattr(
+        dataset_module, "stdin_is_terminal", lambda stream=None: events.append("terminal") or True
+    )
+
+    def ask(_prompt: str = "") -> str:
+        events.append("prompt")
+        if isinstance(answer, type):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(builtins, "input", ask)
+    assert main(["--split", "test", "--file", str(held)]) == 2
+    assert events == ["terminal", "prompt"]  # refused: the file was not even checked
+    assert "Refused: test split not confirmed" in capsys.readouterr().err
+
+
+def test_validator_refuses_the_test_split_without_a_real_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = held_out_file(tmp_path)
+    events: list = []
+    record_file_access(monkeypatch, events)
+    monkeypatch.setattr(builtins, "input", lambda _p="": pytest.fail("must not prompt"))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    assert main(["--split", "test", "--file", str(held)]) == 2
+    with open(os.devnull) as null:  # NUL: isatty() is true on Windows, but it is no console
+        monkeypatch.setattr(sys, "stdin", null)
+        assert main(["--split", "test", "--file", str(held)]) == 2
+    assert events == []
+
+
+def test_validator_confirms_before_reading_the_test_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    held = held_out_file(tmp_path)
+    events: list = []
+    record_file_access(monkeypatch, events)
+    monkeypatch.setattr(
+        dataset_module, "stdin_is_terminal", lambda stream=None: events.append("terminal") or True
+    )
+    monkeypatch.setattr(builtins, "input", lambda _p="": events.append("prompt") or "test")
+    assert main(["--split", "test", "--file", str(held)]) == 0
+    assert events == ["terminal", "prompt", ("stat", "t.jsonl"), ("read", "t.jsonl")]
+    assert "Result: PASS" in capsys.readouterr().out
+
+
+def test_validator_rejects_paths_in_the_repo_before_asking(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        dataset_module, "stdin_is_terminal", lambda stream=None: pytest.fail("must not ask")
+    )
+    for path in (PROJECT_ROOT / "eval" / "held_out.jsonl", Path("eval/held_out.jsonl")):
+        with pytest.raises(SystemExit):
+            main(["--split", "test", "--file", str(path)])
+    with pytest.raises(SystemExit):
+        main(["--split", "test"])
+
+
+def test_dev_split_never_asks_and_every_tool_shares_one_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scripts.label_gold as label_gold
+
+    monkeypatch.setattr(
+        dataset_module, "stdin_is_terminal", lambda stream=None: pytest.fail("must not ask")
+    )
+    monkeypatch.setattr(builtins, "input", lambda _p="": pytest.fail("must not prompt"))
+    dev = tmp_path / "dev.jsonl"
+    dev.write_bytes(to_bytes(abstain(1)))
+    assert main(["--file", str(dev)]) == 0
+    assert label_gold.authorize_split is dataset_module.authorize_split
+
+
+def test_cli_exit_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good = held_out_file(tmp_path)
+    monkeypatch.setattr(dataset_module, "confirm_test_split", lambda: None)  # confirmed
     assert main(["--split", "test", "--file", str(good)]) == 0
     assert "Result: PASS (0 errors, 0 warnings)" in capsys.readouterr().out
 
