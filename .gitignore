@@ -23,6 +23,9 @@ data/reports/**
 data/qdrant/
 *.lock.pid
 
+# Held-out eval test set: kept outside the repository; never commit a copy
+eval/test.jsonl
+
 # Model caches (if pointed inside the repo)
 .cache/
 

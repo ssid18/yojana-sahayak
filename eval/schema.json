@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One evaluation record: one line of eval/dev.jsonl or of the test file.",
+  "properties": {
+    "id": {
+      "description": "d### (dev) or t### (test)",
+      "pattern": "^[dt][0-9]{3}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "question": {
+      "minLength": 1,
+      "title": "Question",
+      "type": "string"
+    },
+    "language": {
+      "enum": [
+        "en",
+        "hi",
+        "hi-Latn",
+        "hinglish"
+      ],
+      "title": "Language",
+      "type": "string"
+    },
+    "script": {
+      "description": "hi -> Deva; en, hi-Latn, hinglish -> Latn",
+      "enum": [
+        "Latn",
+        "Deva"
+      ],
+      "title": "Script",
+      "type": "string"
+    },
+    "expected_schemes": {
+      "items": {
+        "enum": [
+          "pm_kisan",
+          "pm_jay",
+          "pmay_g",
+          "pmay_u"
+        ],
+        "type": "string"
+      },
+      "title": "Expected Schemes",
+      "type": "array"
+    },
+    "categories": {
+      "items": {
+        "enum": [
+          "ambiguous_scope",
+          "comparison",
+          "cross_chunk_dependency",
+          "distractor",
+          "expired_rule",
+          "inference",
+          "limited_coverage",
+          "list",
+          "missing_attributes",
+          "multi_scheme",
+          "multi_section",
+          "nuance",
+          "out_of_scope",
+          "outdated",
+          "single_fact",
+          "table",
+          "time_sensitive",
+          "typos",
+          "unanswerable",
+          "week1_failure",
+          "week1_manual",
+          "wrong_premise"
+        ],
+        "type": "string"
+      },
+      "title": "Categories",
+      "type": "array"
+    },
+    "expected_behaviour": {
+      "enum": [
+        "answer",
+        "answer_with_staleness",
+        "answer_limited",
+        "correct_premise",
+        "follow_up",
+        "per_scheme",
+        "abstain"
+      ],
+      "title": "Expected Behaviour",
+      "type": "string"
+    },
+    "expected_key_facts": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Expected Key Facts",
+      "type": "array"
+    },
+    "must_not_contain": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Must Not Contain",
+      "type": "array"
+    },
+    "expected_source_docs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Expected Source Docs",
+      "type": "array"
+    },
+    "gold_chunk_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Gold Chunk Ids",
+      "type": "array"
+    },
+    "needs_verification": {
+      "title": "Needs Verification",
+      "type": "boolean"
+    },
+    "notes": {
+      "title": "Notes",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "ready",
+        "draft"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "gold_mode": {
+      "anyOf": [
+        {
+          "enum": [
+            "any",
+            "all"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "any | all | null (no gold by design, or not labelled yet); no default",
+      "title": "Gold Mode"
+    }
+  },
+  "required": [
+    "id",
+    "question",
+    "language",
+    "script",
+    "expected_schemes",
+    "categories",
+    "expected_behaviour",
+    "expected_key_facts",
+    "must_not_contain",
+    "expected_source_docs",
+    "gold_chunk_ids",
+    "needs_verification",
+    "notes",
+    "status",
+    "gold_mode"
+  ],
+  "title": "EvalQuestion",
+  "type": "object"
+}
