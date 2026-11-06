@@ -22,14 +22,13 @@ open, as for scripts/ask.py).
 """
 
 import argparse
-import io
 import math
 import re
 import sys
 import textwrap
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import ExitStack, contextmanager, redirect_stderr
+from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,6 +44,7 @@ from eval.dataset import (  # noqa: E402
     source_doc_ids,
     validate_file,
 )
+from eval.progress import quiet_progress_bars  # noqa: E402
 
 K1, B = 1.2, 0.75
 PREVIEW_CHARS = 600
@@ -415,24 +415,6 @@ class Helper:
 
 
 # ---------------------------------------------------------------- CLI
-
-
-PROGRESS_BAR = re.compile(r"\d+%\|.*\|\s*\d+/\d+")
-
-
-@contextmanager
-def quiet_progress_bars() -> Iterator[None]:
-    """Drop third-party progress bars from stderr (they print rates and bar characters);
-    any other stderr text, such as warnings, is passed through."""
-    buffer = io.StringIO()
-    try:
-        with redirect_stderr(buffer):
-            yield
-    finally:
-        lines = re.split(r"[\r\n]+", buffer.getvalue())
-        kept = [line for line in lines if line.strip() and not PROGRESS_BAR.search(line)]
-        if kept:
-            print("\n".join(kept), file=sys.stderr)
 
 
 def make_dense(settings: Settings, stack: ExitStack) -> DenseSearch:

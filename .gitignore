@@ -25,6 +25,8 @@ data/qdrant/
 
 # Held-out eval test set: kept outside the repository; never commit a copy
 eval/test.jsonl
+# Eval run folders (dev); test runs are written outside the repository
+eval/reports/*/
 
 # Model caches (if pointed inside the repo)
 .cache/

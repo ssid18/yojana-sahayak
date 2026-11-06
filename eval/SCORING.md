@@ -75,6 +75,9 @@ official portal, are allowed.
 ## 4. Metrics
 - **Recall@5 / MRR@10**: over gold chunks, `ready` records with non-empty gold only.
   For `gold_mode: any`, a hit is any gold chunk. For `all`, Recall@5 = fraction of gold chunks in top 5.
+  MRR@10 = 1/rank of the first gold chunk found in the top 10 (0 if none), for both modes.
+  Ranked lists shorter than 10 (unscoped or multi-scheme questions, 3 per scheme) count missing
+  ranks as misses; list lengths are reported.
 - **Evidence completeness**: for `gold_mode: all`, the share of questions where *every* gold
   chunk is in the final retrieved set given to the LLM.
 - **Answer pass rate**: per §2, LLM judge plus human spot-check of at least 20% of judged items
@@ -82,7 +85,9 @@ official portal, are allowed.
 - **Citation precision**: claim-level. For each factual sentence, the judge sees the sentence and
   the full text of *its* cited chunks, and decides whether they support it. Precision is computed
   over all (sentence, citation) pairs. Not "cites a relevant document".
-- **Abstention precision / recall**: positive class = `abstain` records.
+- **Abstention precision / recall**: positive class = `abstain` records. Population = `ready`,
+  non-error records **excluding `follow_up`**. follow_up is reported in its own section
+  (expected to fail until Week 4), including how often the system abstained on it.
 - **Operational**: p50/p95 latency, retries, drops, W1 warnings, `finish_reason=length` rate.
 
 ## 5. Judge contract
