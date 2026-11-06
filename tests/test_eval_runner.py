@@ -393,18 +393,21 @@ def test_latest_line_for_an_id_wins(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- summarize, secrets, helpers
 
 
-def test_summarize_rebuilds_the_summary_without_retrieval(env: dict) -> None:
+def test_summarize_reproduces_the_summary_files_byte_for_byte(
+    env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert start(env, FakeRetriever()) == 0
     (run_dir,) = run_dirs(env["out"])
-    before = read(run_dir)[2]
-    (run_dir / "summary.json").unlink()
-    (run_dir / "summary.md").unlink()
+    files = ("summary.json", "summary.md")
+    original = {name: (run_dir / name).read_bytes() for name in files}
+    # A later clock: any timestamp written into a summary would change its bytes.
+    monkeypatch.setattr(runner, "_now", lambda: "2099-01-01T00:00:00+00:00")
     argv = ["--summarize", run_dir.name, "--out", str(env["out"])]
-    assert runner.main(argv, retriever_factory=never_retrieve) == 0
-    after = read(run_dir)[2]
-    assert {k: v for k, v in after.items() if k != "generated_at"} == {
-        k: v for k, v in before.items() if k != "generated_at"
-    }
+    for _ in range(2):  # rebuilt from scratch, twice, without retrieval
+        for name in files:
+            (run_dir / name).unlink()
+        assert runner.main(argv, retriever_factory=never_retrieve) == 0
+        assert {name: (run_dir / name).read_bytes() for name in files} == original
 
 
 def test_run_files_never_contain_a_secret(

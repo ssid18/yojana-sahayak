@@ -14,7 +14,8 @@ eval/SCORING.md §4.
 Run folder (dev: eval/reports/<run_id>/; test: under --out, outside the repository):
 - run.json: fingerprint, recorded settings, status (running / complete / partial);
 - results.jsonl: one line per record, appended and flushed to disk as each one finishes;
-- summary.json, summary.md: rebuilt from results.jsonl (also by --summarize).
+- summary.json, summary.md: rebuilt from results.jsonl (also by --summarize). They hold no
+  timestamps, so rebuilding them reproduces the same bytes; run.json records the times.
 
 --resume continues an interrupted run only if its fingerprint is unchanged: dataset,
 record selection, source code, retrieval settings, metric cut-offs and index files.
@@ -312,7 +313,6 @@ def build_summary(run: dict, rows: dict[str, dict]) -> dict:
             "missing": [i for i in selection if i not in rows],
         },
         "retrieval": summarize_retrieval(present),
-        "generated_at": _now(),
     }
 
 
