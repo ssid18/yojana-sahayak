@@ -5,14 +5,19 @@ import pytest
 from eval.metrics import (
     MRR_K,
     RECALL_K,
+    abstention_metrics,
     evidence_complete,
     exclusion,
+    follow_up_section,
     gold_in_context,
     gold_ranks,
     metric_block,
+    operational,
+    percentile,
     recall_at_k,
     reciprocal_rank,
     record_metrics,
+    summarize_answers,
     summarize_retrieval,
 )
 
@@ -178,3 +183,223 @@ def test_summary_of_nothing_is_empty_not_an_error() -> None:
     s = summarize_retrieval([row("d007", [], None, expected_behaviour="abstain")])
     assert s["headline"]["n"] == 0 and s["headline"]["mrr_at_10"] is None
     assert s["by_scheme"] == {} and s["list_lengths"] == {} and s["short_lists"] == 0
+
+
+# ---------------------------------------------------------------- answers (full mode)
+
+
+@pytest.mark.parametrize(
+    ("values", "q", "expected"),
+    [
+        ([], 50, None),
+        ([7.0], 95, 7.0),
+        (list(range(1, 11)), 50, 5),
+        (list(range(1, 11)), 95, 10),
+        (list(range(1, 21)), 95, 19),
+        ([30, 10, 20], 50, 20),  # input order does not matter
+    ],
+)
+def test_nearest_rank_percentile(values: list[float], q: float, expected: float | None) -> None:
+    assert percentile(values, q) == expected
+
+
+CLASS = {"answered": "non_abstention", "abstained": "abstention", "error": "excluded_error"}
+
+
+def arow(rid: str, behaviour: str = "answer", status: str = "answered", **kw) -> dict:  # noqa: ANN003
+    """A full-mode result row with only the fields the answer metrics read."""
+    integrity = {
+        "llm_called": True,
+        "attempts": 1,
+        "retried": False,
+        "unparseable_attempts": 0,
+        "dropped": 0,
+        "dropped_by_rule": {},
+        "labels_added": 0,
+        "labels_rejected": 0,
+        "w1_warnings": 0,
+        "finish_reasons": ["stop"],
+        "length_finishes": 0,
+        "transport_retries": 0,
+        "http_429": 0,
+        "prompt_tokens": 100,
+        "completion_tokens": 20,
+        "reasoning_tokens": 5,
+    } | kw.pop("integrity", {})
+    return {
+        "id": rid,
+        "record_status": kw.pop("record_status", "ready"),
+        "expected_behaviour": behaviour,
+        "language": kw.pop("language", "en"),
+        "expected_schemes": kw.pop("expected_schemes", ["pmay_u"]),
+        "status": status,
+        "answer": {"abstain_source": kw.pop("source", "model" if status == "abstained" else None)},
+        "provisional": {
+            "abstention": {"classification": kw.pop("classification", CLASS[status])},
+            "staleness": {"notices_shown": kw.pop("notices", [])},
+            "must_not_contain": [
+                {"item": item, "literal_match": True} for item in kw.pop("literal", [])
+            ],
+            "integrity": integrity,
+            "blocking": kw.pop("blocking", []),
+            "judge_required": kw.pop("judge", []),
+        },
+        "pacing": kw.pop(
+            "pacing",
+            {
+                "calls": [{"estimated_prompt_tokens": 120, "prompt_tokens": 100}],
+                "requests": 1,
+                "wait_s": 0.0,
+            },
+        ),
+        "timings_ms": kw.pop(
+            "timings", {"retrieval": 50.0, "llm": 950.0, "total": 1000.0, "wall": 1000.0}
+        ),
+    }
+
+
+ABSTENTION_ROWS = [
+    arow("a1", "abstain", "abstained"),  # true positive
+    arow("a2", "abstain", "answered", blocking=["answered_on_abstain_record"]),  # false negative
+    arow("a3", "abstain", "error"),  # error: outside the population
+    arow("r1", "answer", "answered"),  # true negative
+    arow("r2", "answer", "abstained", blocking=["abstained_on_answerable"]),  # false positive
+    arow("r3", "correct_premise", "answered"),  # true negative
+    arow("r4", "answer", "answered", classification="needs_judge"),  # waits for the judge
+    arow("f1", "follow_up", "abstained", blocking=["abstained_on_follow_up"]),  # own section
+    arow("x1", "abstain", "abstained", record_status="draft"),  # drafts are not counted
+]
+
+
+def test_abstention_precision_and_recall_follow_the_spec_population() -> None:
+    m = abstention_metrics(ABSTENTION_ROWS)
+    assert (m["population"], m["decided"]) == (6, 5)
+    assert (m["tp"], m["fp"], m["fn"], m["tn"]) == (1, 1, 1, 2)
+    assert m["precision"] == 0.5 and m["recall"] == 0.5
+    assert m["answered_on_abstain"] == ["a2"] and m["abstained_on_answerable"] == ["r2"]
+    assert m["pending_judge"] == ["r4"]
+    assert m["by_behaviour"] == {
+        "abstain": {"n": 2, "abstained": 1, "pending_judge": 0},
+        "answer": {"n": 3, "abstained": 1, "pending_judge": 1},
+        "correct_premise": {"n": 1, "abstained": 0, "pending_judge": 0},
+    }
+    empty = abstention_metrics([arow("r1")])
+    assert empty["precision"] is None and empty["recall"] is None
+
+
+def test_follow_up_is_reported_on_its_own() -> None:
+    rows = [
+        arow("f1", "follow_up", "abstained"),
+        arow("f2", "follow_up", "answered"),
+        arow("f3", "follow_up", "error"),
+        arow("f4", "follow_up", "abstained", record_status="draft"),
+    ]
+    assert follow_up_section(rows) == {
+        "n": 3,
+        "abstained": ["f1"],
+        "answered": ["f2"],
+        "error": ["f3"],
+        "abstention_rate": 0.5,
+    }
+
+
+def test_answer_summary_groups_ready_records_and_lists_findings() -> None:
+    rows = [
+        arow("d1", literal=["two-wheeler"], notices=["doc_urban"], judge=["key_facts"]),
+        arow(
+            "d2",
+            "per_scheme",
+            expected_schemes=["pmay_g", "pmay_u"],
+            language="hi",
+            judge=["citation_support", "key_facts"],
+        ),
+        arow("d3", "answer", "abstained", source="no_chunks", blocking=["abstained_on_answerable"]),
+        arow("d4", "answer", "error"),
+        arow("d5", record_status="draft"),
+    ]
+    s = summarize_answers(rows)
+    assert s["overall"] == {
+        "n": 4,
+        "answered": 2,
+        "abstained": 1,
+        "error": 1,
+        "abstained_by_source": {"no_chunks": 1},
+        "blocking": {"abstained_on_answerable": 1},
+        "must_not_contain_literal": 1,
+        "notices_shown": 1,
+    }
+    assert {k: v["n"] for k, v in s["by_scheme"].items()} == {"pmay_g": 1, "pmay_u": 4}
+    assert {k: v["n"] for k, v in s["by_language"].items()} == {"en": 3, "hi": 1}
+    assert {k: v["n"] for k, v in s["by_behaviour"].items()} == {"answer": 3, "per_scheme": 1}
+    assert s["drafts"]["n"] == 1 and s["drafts"]["answered"] == 1
+    assert s["blocking"] == {"abstained_on_answerable": ["d3"]}
+    assert s["must_not_contain_literal"] == [{"id": "d1", "items": ["two-wheeler"]}]
+    assert s["errors"] == ["d4"]
+    assert s["pending_judge"] == {"records": 2, "criteria": {"citation_support": 1, "key_facts": 2}}
+
+
+def test_operational_latency_leaves_out_waits_errors_and_records_without_the_llm() -> None:
+    no_llm = {"llm_called": False, "attempts": 0, "prompt_tokens": 0, "finish_reasons": []}
+    rows = [
+        arow("d1", timings={"retrieval": 40.0, "llm": 760.0, "total": 800.0, "wall": 30800.0}),
+        arow(
+            "d2",
+            integrity={
+                "attempts": 2,
+                "retried": True,
+                "dropped": 1,
+                "dropped_by_rule": {"R3": 1},
+                "length_finishes": 1,
+                "transport_retries": 1,
+                "http_429": 1,
+                "w1_warnings": 2,
+                "labels_added": 1,
+                "prompt_tokens": 300,
+            },
+            pacing={
+                "calls": [
+                    {"estimated_prompt_tokens": 160, "prompt_tokens": 150},
+                    {"estimated_prompt_tokens": 160, "prompt_tokens": 150},
+                ],
+                "requests": 3,
+                "wait_s": 30.0,
+            },
+            timings={"retrieval": 60.0, "llm": 1940.0, "total": 2000.0, "wall": 2000.0},
+        ),
+        arow("d3", "abstain", "abstained", source="not_indexed", integrity=no_llm),
+        arow(
+            "d4",
+            status="error",
+            pacing={
+                "calls": [{"estimated_prompt_tokens": 100, "prompt_tokens": None}],
+                "requests": 4,
+                "wait_s": 0.0,
+            },
+            timings={"retrieval": 50.0, "llm": 0.0, "total": 60.0, "wall": 9000.0},
+        ),
+    ]
+    for r in rows[2:3]:
+        r["pacing"] = {"calls": [], "requests": 0, "wait_s": 0.0}
+        r["timings_ms"] = {"retrieval": 5.0, "llm": 0.0, "total": 5.0, "wall": 5.0}
+    op = operational(rows)
+    assert op["records"] == 4 and op["llm_records"] == 3
+    assert op["latency_ms"] == {"n": 2, "p50": 800.0, "p95": 2000.0}  # d1 and d2 only
+    assert op["wall_s"] == 41.8 and op["pacing_wait_s"] == 30.0 and op["requests"] == 8
+    assert (op["llm_calls"], op["answer_retries"], op["transport_retries"]) == (4, 1, 1)
+    assert op["http_429"] == 1 and op["dropped"] == {"sentences": 1, "by_rule": {"R3": 1}}
+    assert op["w1_warnings"] == {"total": 2, "records": 1}
+    assert op["labels"] == {"added": 1, "rejected": 0}
+    assert op["finish_length"] == {
+        "calls": 4,
+        "length": 1,
+        "per_call": 0.25,
+        "records": 3,
+        "records_with_length": 1,
+        "per_record": pytest.approx(1 / 3),
+    }
+    assert op["tokens"]["prompt"] == {"total": 500, "mean": pytest.approx(500 / 3), "p95": 300}
+    assert op["prompt_estimate"] == {
+        "calls": 3,  # d4's failed call has no real count
+        "mean_estimated": pytest.approx(440 / 3),
+        "mean_actual": pytest.approx(400 / 3),
+    }

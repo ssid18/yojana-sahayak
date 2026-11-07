@@ -1,4 +1,7 @@
-"""Retrieval metrics for eval runs (pure functions, no I/O). Definitions: eval/SCORING.md §3-§4.
+"""Eval metrics (pure functions, no I/O). Definitions: eval/SCORING.md §3-§4.
+
+Retrieval metrics (both modes) first; full-mode answer metrics (provisional, code-only)
+follow under "answers".
 
 Per record (gold chunk set G, non-empty):
 - Recall@5: gold_mode `any` -> 1 if any chunk of G is in the top 5, else 0;
@@ -15,6 +18,8 @@ abstain / follow_up records have no gold by design. Means are per record (each r
 weighs 1). A record with several expected schemes counts once under each of them.
 """
 
+import math
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 
 from eval.dataset import NO_GOLD
@@ -113,12 +118,16 @@ def metric_block(rows: Iterable[dict]) -> dict:
     }
 
 
-def _groups(rows: list[dict], key: Callable[[dict], Iterable[str]]) -> dict[str, dict]:
+def _groups(
+    rows: list[dict],
+    key: Callable[[dict], Iterable[str]],
+    block: Callable[[list[dict]], dict] = metric_block,
+) -> dict[str, dict]:
     grouped: dict[str, list[dict]] = {}
     for row in rows:
         for value in key(row):
             grouped.setdefault(value, []).append(row)
-    return {value: metric_block(grouped[value]) for value in sorted(grouped)}
+    return {value: block(grouped[value]) for value in sorted(grouped)}
 
 
 def _lengths(rows: list[dict], field: str) -> dict[str, int]:
@@ -152,4 +161,211 @@ def summarize_retrieval(rows: list[dict]) -> dict:
         "list_lengths": _lengths(headline, "list_length"),
         "short_lists": sum(1 for r in headline if r["metrics"]["list_length"] < MRR_K),
         "context_lengths": _lengths(headline, "context_length"),
+    }
+
+
+# ---------------------------------------------------------------- answers (full mode)
+#
+# Provisional and code-only: no pass rates. A full-mode row also needs: status
+# (answered / abstained / error), answer (the pipeline result), provisional
+# (eval/checks.py), pacing (eval/pacing.py usage) and timings_ms (retrieval, llm, wall).
+
+
+def percentile(values: Sequence[float], q: float) -> float | None:
+    """Nearest-rank percentile (q in 0-100): the smallest value with at least q% of the
+    values at or below it. None when there are no values."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(1, math.ceil(q / 100 * len(ordered))) - 1]
+
+
+def _rate(part: int, whole: int) -> float | None:
+    return part / whole if whole else None
+
+
+def _classification(row: dict) -> str:
+    return row["provisional"]["abstention"]["classification"]
+
+
+def _literal_flags(row: dict) -> list[str]:
+    return [m["item"] for m in row["provisional"]["must_not_contain"] if m["literal_match"]]
+
+
+def answer_block(rows: list[dict]) -> dict:
+    """Status counts and provisional findings for a group of records."""
+    status = Counter(r["status"] for r in rows)
+    sources = Counter(r["answer"]["abstain_source"] for r in rows if r["status"] == "abstained")
+    blocking = Counter(code for r in rows for code in r["provisional"]["blocking"])
+    return {
+        "n": len(rows),
+        "answered": status["answered"],
+        "abstained": status["abstained"],
+        "error": status["error"],
+        "abstained_by_source": dict(sorted(sources.items())),
+        "blocking": dict(sorted(blocking.items())),
+        "must_not_contain_literal": sum(1 for r in rows if _literal_flags(r)),
+        "notices_shown": sum(1 for r in rows if r["provisional"]["staleness"]["notices_shown"]),
+    }
+
+
+def abstention_metrics(rows: list[dict]) -> dict:
+    """§4: positive class = `abstain` records; population = ready, non-error records
+    excluding follow_up. Records answered with no factual sentence wait for the judge
+    and are listed, not counted."""
+    population = [
+        r
+        for r in rows
+        if r["record_status"] == "ready"
+        and r["status"] != "error"
+        and r["expected_behaviour"] != "follow_up"
+    ]
+    decided = [r for r in population if _classification(r) in ("abstention", "non_abstention")]
+
+    def ids(positive: bool, abstained: bool) -> list[str]:
+        return [
+            r["id"]
+            for r in decided
+            if (r["expected_behaviour"] == "abstain") == positive
+            and (_classification(r) == "abstention") == abstained
+        ]
+
+    tp, fp, fn, tn = ids(True, True), ids(False, True), ids(True, False), ids(False, False)
+    by_behaviour = {}
+    for behaviour in sorted({r["expected_behaviour"] for r in population}):
+        group = [r for r in population if r["expected_behaviour"] == behaviour]
+        by_behaviour[behaviour] = {
+            "n": len(group),
+            "abstained": sum(1 for r in group if _classification(r) == "abstention"),
+            "pending_judge": sum(1 for r in group if _classification(r) == "needs_judge"),
+        }
+    return {
+        "population": len(population),
+        "decided": len(decided),
+        "tp": len(tp),
+        "fp": len(fp),
+        "fn": len(fn),
+        "tn": len(tn),
+        "precision": _rate(len(tp), len(tp) + len(fp)),
+        "recall": _rate(len(tp), len(tp) + len(fn)),
+        "answered_on_abstain": fn,
+        "abstained_on_answerable": fp,
+        "pending_judge": [r["id"] for r in population if _classification(r) == "needs_judge"],
+        "by_behaviour": by_behaviour,
+    }
+
+
+def follow_up_section(rows: list[dict]) -> dict:
+    """follow_up records (ready), reported on their own: expected to fail until Week 4."""
+    group = [
+        r for r in rows if r["record_status"] == "ready" and r["expected_behaviour"] == "follow_up"
+    ]
+    abstained = [r["id"] for r in group if r["status"] == "abstained"]
+    answered = [r["id"] for r in group if r["status"] == "answered"]
+    return {
+        "n": len(group),
+        "abstained": abstained,
+        "answered": answered,
+        "error": [r["id"] for r in group if r["status"] == "error"],
+        "abstention_rate": _rate(len(abstained), len(abstained) + len(answered)),
+    }
+
+
+def _stats(values: list[int]) -> dict:
+    return {"total": sum(values), "mean": _mean(values), "p95": percentile(values, 95)}
+
+
+def operational(rows: list[dict]) -> dict:
+    """Latency is retrieval + LLM time for records that called the LLM (not errors): it
+    leaves out pacing waits and 429 back-off, which are reported separately."""
+    integrity = [r["provisional"]["integrity"] for r in rows]
+    llm_rows = [r for r in rows if r["provisional"]["integrity"]["llm_called"]]
+    latency = [
+        r["timings_ms"]["retrieval"] + r["timings_ms"]["llm"]
+        for r in llm_rows
+        if r["status"] != "error"
+    ]
+    measured = [c for r in rows for c in r["pacing"]["calls"] if c["prompt_tokens"] is not None]
+    attempts = sum(i["attempts"] for i in integrity)
+    length = sum(i["length_finishes"] for i in integrity)
+    length_records = sum(1 for i in integrity if i["length_finishes"])
+    rules: Counter = Counter()
+    for i in integrity:
+        rules.update(i["dropped_by_rule"])
+    return {
+        "records": len(rows),
+        "llm_records": len(llm_rows),
+        "latency_ms": {
+            "n": len(latency),
+            "p50": percentile(latency, 50),
+            "p95": percentile(latency, 95),
+        },
+        "wall_s": round(sum(r["timings_ms"]["wall"] for r in rows) / 1000, 1),
+        "pacing_wait_s": round(sum(r["pacing"]["wait_s"] for r in rows), 2),
+        "requests": sum(r["pacing"]["requests"] for r in rows),
+        "llm_calls": attempts,
+        "answer_retries": sum(1 for i in integrity if i["retried"]),
+        "transport_retries": sum(i["transport_retries"] for i in integrity),
+        "http_429": sum(i["http_429"] for i in integrity),
+        "unparseable_attempts": sum(i["unparseable_attempts"] for i in integrity),
+        "dropped": {
+            "sentences": sum(i["dropped"] for i in integrity),
+            "by_rule": dict(sorted(rules.items())),
+        },
+        "w1_warnings": {
+            "total": sum(i["w1_warnings"] for i in integrity),
+            "records": sum(1 for i in integrity if i["w1_warnings"]),
+        },
+        "labels": {
+            "added": sum(i["labels_added"] for i in integrity),
+            "rejected": sum(i["labels_rejected"] for i in integrity),
+        },
+        "finish_length": {
+            "calls": attempts,
+            "length": length,
+            "per_call": _rate(length, attempts),
+            "records": len(llm_rows),
+            "records_with_length": length_records,
+            "per_record": _rate(length_records, len(llm_rows)),
+        },
+        "tokens": {
+            kind: _stats([i[f"{kind}_tokens"] for i in integrity if i["llm_called"]])
+            for kind in ("prompt", "completion", "reasoning")
+        },
+        "prompt_estimate": {
+            "calls": len(measured),
+            "mean_estimated": _mean([c["estimated_prompt_tokens"] for c in measured]),
+            "mean_actual": _mean([c["prompt_tokens"] for c in measured]),
+        },
+    }
+
+
+def summarize_answers(rows: list[dict]) -> dict:
+    """Full-mode answer summary from per-record rows: ready records overall and by
+    behaviour, scheme and language; drafts separately; then abstention, follow_up,
+    the judge's pending work and operational metrics."""
+    ready = [r for r in rows if r["record_status"] == "ready"]
+    blocking: dict[str, list[str]] = {}
+    for row in ready:
+        for code in row["provisional"]["blocking"]:
+            blocking.setdefault(code, []).append(row["id"])
+    criteria = Counter(c for r in rows for c in r["provisional"]["judge_required"])
+    return {
+        "overall": answer_block(ready),
+        "by_behaviour": _groups(ready, lambda r: [r["expected_behaviour"]], answer_block),
+        "by_scheme": _groups(ready, lambda r: r["expected_schemes"] or ["(none)"], answer_block),
+        "by_language": _groups(ready, lambda r: [r["language"]], answer_block),
+        "drafts": answer_block([r for r in rows if r["record_status"] != "ready"]),
+        "blocking": dict(sorted(blocking.items())),
+        "must_not_contain_literal": [
+            {"id": r["id"], "items": _literal_flags(r)} for r in rows if _literal_flags(r)
+        ],
+        "errors": [r["id"] for r in rows if r["status"] == "error"],
+        "abstention": abstention_metrics(rows),
+        "follow_up": follow_up_section(rows),
+        "pending_judge": {
+            "records": sum(1 for r in rows if r["provisional"]["judge_required"]),
+            "criteria": dict(sorted(criteria.items())),
+        },
+        "operational": operational(rows),
     }

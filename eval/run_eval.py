@@ -1,27 +1,49 @@
-"""Evaluation runner. Retrieval-only mode: no LLM calls.
+"""Evaluation runner: retrieval-only mode (no LLM) and full mode (answers plus provisional
+code-only checks; no judge).
 
     uv run python -m eval.run_eval --retrieval-only                      # every dev record
     uv run python -m eval.run_eval --retrieval-only --ids d031,d070      # or --limit 5
+    uv run python -m eval.run_eval                                       # full mode (Groq)
+    uv run python -m eval.run_eval --limit 5 --max-requests 12           # full-mode pilot
     uv run python -m eval.run_eval --resume <run_id>
     uv run python -m eval.run_eval --summarize <run_id>                  # no model, no index
     uv run python -m eval.run_eval --retrieval-only --split test --file <path> --out <dir>
 
-For each record the pipeline's retrieval runs twice on one query embedding: once as the
-answer path runs it (the final set given to the LLM, `retrieval_top_k` passages) and once
-with top_k=10 for Recall@5 / MRR@10. Metric definitions: eval/metrics.py and
-eval/SCORING.md §4.
+For each record the pipeline's retrieval runs as the answer path runs it (the final set
+given to the LLM, `retrieval_top_k` passages), and once more with top_k=10 for Recall@5 /
+MRR@10, on one query embedding. Metric definitions: eval/metrics.py and eval/SCORING.md
+§4. Full mode calls `answer_question` exactly as scripts/ask.py does (model, prompt
+version and retrieval settings from config; source notices loaded once; `today` fixed for
+the whole run, also after a resume), through the pacer in eval/pacing.py, and records the
+provisional checks from eval/checks.py. Nothing is judged: behaviour pass, answer accuracy
+and citation precision are left to the judge (Step 5d).
 
 Run folder (dev: eval/reports/<run_id>/; test: under --out, outside the repository):
 - run.json: fingerprint, recorded settings, status (running / complete / partial);
 - results.jsonl: one line per record, appended and flushed to disk as each one finishes;
 - summary.json, summary.md: rebuilt from results.jsonl (also by --summarize). They hold no
-  timestamps, so rebuilding them reproduces the same bytes; run.json records the times.
+  timestamps, so rebuilding them reproduces the same bytes; run.json records the times;
+- spot_check.json (full mode): the SCORING §6 sample of answered records, judge and human
+  fields empty. Entries are only ever added, so recorded verdicts are kept; --summarize
+  does not touch it.
 
 --resume continues an interrupted run only if its fingerprint is unchanged: dataset,
-record selection, source code, retrieval settings, metric cut-offs and index files.
+record selection, source code, retrieval settings, metric cut-offs, index files and, in
+full mode, the LLM settings, prompt file and source notices. It runs the records with no
+result yet and, in full mode, those whose last result was a provider error.
 --split test passes the shared gate (eval.dataset.authorize_split) before anything is
 loaded or read, needs --out outside the repository, and adds one content-free line to
-eval/reports/test_runs.log. Full mode (answer generation) is not implemented yet.
+eval/reports/test_runs.log.
+
+Full mode stops by itself and marks the run partial (exit code 3) when the daily request
+budget or --max-requests would be exceeded, when a 429 persists after the provider's own
+retries, or after --stop-after-errors provider errors in a row. Ctrl-C finishes the
+current record first (exit code 130); a second Ctrl-C stops at once.
+
+Provider error text is never written or printed: run files, summaries and console
+messages carry only its sanitized fields (eval.pacing.sanitize_provider_error), and
+every text the runner writes or prints is masked for id- and key-like strings
+(eval.redaction) on top of the configured-secret check.
 """
 
 import argparse
@@ -29,11 +51,14 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
-from collections.abc import Callable
-from contextlib import ExitStack
-from datetime import UTC, datetime
+import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from app.config import PROJECT_ROOT, Settings, get_settings
@@ -48,15 +73,34 @@ from eval.dataset import (
     source_doc_ids,
     validate_file,
 )
-from eval.metrics import MRR_K, RECALL_K, exclusion, record_metrics, summarize_retrieval
+from eval.metrics import (
+    MRR_K,
+    RECALL_K,
+    exclusion,
+    record_metrics,
+    summarize_answers,
+    summarize_retrieval,
+)
+from eval.pacing import (
+    Limits,
+    PacedLLM,
+    Pacer,
+    StopRequested,
+    describe_error,
+    sanitize_provider_error,
+)
 from eval.progress import quiet_progress_bars
+from eval.redaction import redact
 
 REPORTS_DIR = EVAL_DIR / "reports"
 TEST_RUNS_LOG = REPORTS_DIR / "test_runs.log"
 RUN_FILE, RESULTS_FILE = "run.json", "results.jsonl"
 SUMMARY_JSON, SUMMARY_MD = "summary.json", "summary.md"
-MODE_RETRIEVAL = "retrieval_only"
-RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z_(dev|test)_[a-z_]+(-[0-9]+)?")
+SPOT_CHECK = "spot_check.json"
+SPOT_CHECK_PERCENT = 20  # SCORING §6
+MODE_RETRIEVAL, MODE_FULL = "retrieval_only", "full"
+RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z_(dev|test)_([a-z_]+)(-[0-9]+)?")
+EXIT_STOPPED = 3  # full mode stopped by a limit; --resume continues
 # Explicit allow-lists, never a settings dump, so secrets cannot reach a run file.
 FINGERPRINT_SETTINGS = (
     "retrieval_top_k",
@@ -68,12 +112,25 @@ FINGERPRINT_SETTINGS = (
     "qdrant_collection",
 )
 RECORDED_SETTINGS = (*FINGERPRINT_SETTINGS, "embedding_batch_size")
+LLM_FINGERPRINT_SETTINGS = (
+    "llm_provider",
+    "groq_model",
+    "llm_temperature",
+    "llm_reasoning_effort",
+    "llm_max_completion_tokens",
+    "llm_max_retries",
+    "llm_prompt_version",
+)
+RECORDED_LLM_SETTINGS = (*LLM_FINGERPRINT_SETTINGS, "llm_timeout_s")
+DEFAULT_TPM, DEFAULT_RPD, DEFAULT_STOP_AFTER_ERRORS = 8000, 1000, 3
 # Source code that can change results; run folders under eval/reports are not code.
 CODE_DIRS = ("app", "eval", "ingestion")
 CODE_SUFFIXES = {".py", ".md"}
 
 # (settings, indexed scheme_ids, exit stack) -> object with .retrieve(question, top_k=None)
 RetrieverFactory = Callable[[Settings, list[str], ExitStack], object]
+LLMFactory = Callable[[Settings], object]  # -> LLMProvider
+LookupFactory = Callable[[object, Settings], Callable]  # (retriever, settings) -> ChunkLookup
 
 
 class RunError(RuntimeError):
@@ -100,19 +157,45 @@ def _guard_secrets(text: str, secrets: list[str], name: str) -> None:
         raise RunError(f"refusing to write a configured secret to {name}")
 
 
+def replace_file(
+    tmp: Path, path: Path, sleep: Callable[[float], None] = time.sleep, attempts: int = 5
+) -> None:
+    """os.replace, retried briefly: on Windows another process (an antivirus or indexer
+    scan) can hold the target open for a moment, and the replace then fails."""
+    for attempt in range(attempts):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            sleep(0.05 * 2**attempt)
+
+
+def say(message: object) -> None:
+    """Console messages (stderr), masked like every run file."""
+    print(redact(str(message)), file=sys.stderr, flush=True)
+
+
+def safe_text(text: str, secrets: list[str], name: str) -> str:
+    """Text fit to write: a configured secret anywhere refuses the write (checked on the
+    raw text, so masking can never hide part of one), then id- and key-like strings are
+    masked."""
+    _guard_secrets(text, secrets, name)
+    return redact(text)
+
+
 def write_json(path: Path, data: dict, secrets: list[str]) -> None:
     """Atomic write (temp file + replace)."""
-    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    _guard_secrets(text, secrets, path.name)
+    text = safe_text(json.dumps(data, indent=2, ensure_ascii=False), secrets, path.name) + "\n"
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def append_result(path: Path, row: dict, secrets: list[str]) -> None:
     """One line per record, flushed and synced so a crash loses at most the line in progress."""
-    line = json.dumps(row, ensure_ascii=False) + "\n"
-    _guard_secrets(line, secrets, path.name)
+    line = safe_text(json.dumps(row, ensure_ascii=False), secrets, path.name) + "\n"
     with path.open("a", encoding="utf-8", newline="\n") as f:
         f.write(line)
         f.flush()
@@ -136,6 +219,11 @@ def load_results(path: Path) -> tuple[dict[str, dict], list[bytes], int]:
             raise RunError(f"{path} line {n} is not valid JSON: the run file is damaged") from None
         rows[row["id"]] = row  # the latest line for an id wins
     return rows, parts, len(tail)
+
+
+def needs_run(row: dict | None) -> bool:
+    """No result yet, or (full mode) the last result was a provider error."""
+    return row is None or row.get("status") == "error"
 
 
 def _git_commit() -> str:
@@ -206,12 +294,24 @@ def current_documents(settings: Settings) -> dict[str, dict]:
     return docs
 
 
+def llm_fingerprint(settings: Settings) -> dict:
+    """LLM settings (allow-listed), the prompt file and the source notices shown."""
+    from app.rag.answer import PROMPT_DIR, load_notices
+
+    notices = json.dumps(load_notices(settings.sources_csv), sort_keys=True, ensure_ascii=False)
+    return {
+        **{key: getattr(settings, key) for key in LLM_FINGERPRINT_SETTINGS},
+        "prompt_sha256": _sha256_file(PROMPT_DIR / f"{settings.llm_prompt_version}.md"),
+        "notices_sha256": _sha256_bytes(notices.encode()),
+    }
+
+
 def fingerprint(
     settings: Settings, *, mode: str, split: str, dataset_sha256: str, selection: list[str]
 ) -> dict:
     from ingestion.chunk import CHUNKER_VERSION
 
-    return {
+    fp = {
         "mode": mode,
         "split": split,
         "dataset_sha256": dataset_sha256,
@@ -223,11 +323,14 @@ def fingerprint(
             "index_meta_sha256": _sha256_file(settings.index_meta_path),
             "documents": current_documents(settings),
         },
-        "code_sha256": code_fingerprint(),
     }
+    if mode == MODE_FULL:
+        fp["llm"] = llm_fingerprint(settings)
+    fp["code_sha256"] = code_fingerprint()
+    return fp
 
 
-# ---------------------------------------------------------------- retrieval
+# ---------------------------------------------------------------- model, index and LLM
 
 
 class CachedEmbedder:
@@ -255,6 +358,60 @@ def make_retriever(settings: Settings, indexed: list[str], stack: ExitStack) -> 
         embedder.inner.embed_query("warm-up")  # the first call is slow; keep it out of timings
     client = stack.enter_context(open_client(settings))
     return DenseRetriever(client, embedder, settings, indexed)
+
+
+def make_llm(settings: Settings) -> object:
+    """The configured provider, as scripts/ask.py creates it."""
+    from app.llm.provider import GroqProvider
+
+    return GroqProvider(settings)
+
+
+def make_lookup(retriever: object, settings: Settings) -> Callable:
+    """Cited-chunk lookup on the retriever's own Qdrant client."""
+    from app.rag.citations import qdrant_lookup
+
+    return qdrant_lookup(retriever.client, settings.qdrant_collection)
+
+
+def setup_logging(settings: Settings) -> None:
+    """The app's logging, as scripts/ask.py sets it up: stderr, configured secrets masked.
+    The provider logs only allow-listed rate-limit headers, never error bodies."""
+    from app.logging_config import configure_logging
+
+    configure_logging(settings)
+
+
+@dataclass(frozen=True)
+class Backends:
+    """Factories for the model, index, LLM, logging and clock; tests replace them."""
+
+    retriever: RetrieverFactory = make_retriever
+    llm: LLMFactory = make_llm
+    lookup: LookupFactory = make_lookup
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+    logging: Callable[[Settings], None] = setup_logging
+
+
+@dataclass
+class FullMode:
+    """What a full-mode invocation needs beyond retrieval."""
+
+    llm: object  # LLMProvider, created before anything is written
+    limits: Limits
+    stop_after_errors: int
+    backends: Backends
+
+
+def current_manifest(settings: Settings) -> dict:
+    from ingestion.manifest import current_row, load_manifest
+
+    rows = load_manifest(settings.manifest_csv)
+    return {doc_id: current_row(rows, doc_id) for doc_id in sorted({r.doc_id for r in rows})}
+
+
+# ---------------------------------------------------------------- result rows
 
 
 def retrieval_row(record: EvalQuestion, pipeline: object, ranked: object) -> dict:
@@ -294,26 +451,68 @@ def retrieval_row(record: EvalQuestion, pipeline: object, ranked: object) -> dic
     }
 
 
+def full_row(
+    record: EvalQuestion, result: object, ranked: object, usage: dict, wall_ms: float
+) -> dict:
+    """A retrieval row plus the pipeline result, the provisional checks and pacing.
+
+    The result's retrieval block is not repeated: scope and final passage ids are in the
+    row, and passage text is in the chunk files under the same ids."""
+    from eval.checks import provisional
+
+    row = retrieval_row(record, result.retrieval, ranked)
+    completed_at = row.pop("completed_at")
+    t = result.timings_ms
+    # Sanitized by PacedLLM: no provider error text reaches the result.
+    errors = [c["error"] for c in usage["calls"] if c["error"]]
+    row |= {
+        "status": result.status,
+        "error": errors[-1] if result.status == "error" and errors else None,
+        "answer": result.model_dump(mode="json", exclude={"question", "retrieval"}),
+        "provisional": provisional(record, result),
+        "pacing": usage,
+        "timings_ms": {
+            "retrieval": t.get("retrieval", 0.0),
+            "llm": t.get("llm", 0.0),
+            "total": t.get("total", 0.0),
+            "wall": round(wall_ms, 1),  # includes pacing waits and 429 back-off
+        },
+        "completed_at": completed_at,
+    }
+    return row
+
+
 # ---------------------------------------------------------------- summary
 
 
 def build_summary(run: dict, rows: dict[str, dict]) -> dict:
     selection = run["fingerprint"]["selection"]
     present = [rows[i] for i in selection if i in rows]
-    return {
+    missing = [i for i in selection if i not in rows]
+    full = run["mode"] == MODE_FULL
+    if full:
+        errors = [r["id"] for r in present if r["status"] == "error"]
+        records = {
+            "selected": len(selection),
+            "completed": len(present) - len(errors),
+            "errors": errors,
+            "missing": missing,
+        }
+    else:
+        records = {"selected": len(selection), "completed": len(present), "missing": missing}
+    summary = {
         "run_id": run["run_id"],
         "mode": run["mode"],
         "split": run["split"],
         "status": run["status"],
         "status_reason": run.get("status_reason"),
         "dataset_sha256": run["fingerprint"]["dataset_sha256"],
-        "records": {
-            "selected": len(selection),
-            "completed": len(present),
-            "missing": [i for i in selection if i not in rows],
-        },
+        "records": records,
         "retrieval": summarize_retrieval(present),
     }
+    if full:
+        summary["answers"] = summarize_answers(present)
+    return summary
 
 
 def _pct(value: float | None) -> str:
@@ -324,12 +523,132 @@ def _num(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.3f}"
 
 
+def _whole(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.0f}"
+
+
+def _ids(ids: list[str]) -> str:
+    return ", ".join(ids) if ids else "none"
+
+
 def _block_row(name: str, block: dict) -> str:
     complete = block["evidence_complete"]
     return (
         f"| {name} | {block['n']} | {_pct(block['recall_at_5'])} | {_num(block['mrr_at_10'])} "
         f"| {_pct(block['gold_in_context'])} | {_pct(complete['value'])} (n={complete['n']}) |"
     )
+
+
+def _answer_row(name: str, block: dict) -> str:
+    return (
+        f"| {name} | {block['n']} | {block['answered']} | {block['abstained']} "
+        f"| {block['error']} | {sum(block['blocking'].values())} "
+        f"| {block['must_not_contain_literal']} | {block['notices_shown']} |"
+    )
+
+
+def render_operational(op: dict) -> list[str]:
+    lat, fl, est, tok = op["latency_ms"], op["finish_length"], op["prompt_estimate"], op["tokens"]
+    drops = ", ".join(f"{rule}: {n}" for rule, n in op["dropped"]["by_rule"].items())
+    tokens = "; ".join(
+        f"{kind} total {t['total']}, mean {_whole(t['mean'])}, p95 {_whole(t['p95'])}"
+        for kind, t in tok.items()
+    )
+    return [
+        "",
+        "## Operational",
+        "",
+        f"- Latency (retrieval + LLM; excludes pacing waits and 429 back-off), n = {lat['n']}: "
+        f"p50 {_whole(lat['p50'])} ms, p95 {_whole(lat['p95'])} ms.",
+        f"- Wall-clock over records: {op['wall_s']} s, including pacing waits of "
+        f"{op['pacing_wait_s']} s. Requests: {op['requests']} (LLM calls: {op['llm_calls']}).",
+        f"- Answer retries: {op['answer_retries']} · transport retries: "
+        f"{op['transport_retries']} · HTTP 429: {op['http_429']} · unparseable attempts: "
+        f"{op['unparseable_attempts']}.",
+        f"- Dropped sentences: {op['dropped']['sentences']}"
+        + (f" ({drops})" if drops else "")
+        + f" · W1 warnings: {op['w1_warnings']['total']} in {op['w1_warnings']['records']} "
+        f"record(s) · labels added: {op['labels']['added']}, rejected: {op['labels']['rejected']}.",
+        f"- finish_reason=length: {fl['length']}/{fl['calls']} calls ({_pct(fl['per_call'])}), "
+        f"{fl['records_with_length']}/{fl['records']} records ({_pct(fl['per_record'])}).",
+        f"- Tokens per record: {tokens}.",
+        f"- Prompt estimate (characters / 3) vs actual, mean over {est['calls']} call(s): "
+        f"{_whole(est['mean_estimated'])} vs {_whole(est['mean_actual'])}.",
+    ]
+
+
+def render_answers(a: dict) -> list[str]:
+    head = (
+        "| Group | n | Answered | Abstained | Error | Blocking findings "
+        "| must_not_contain literal flags | Notices shown |\n"
+        "|---|---|---|---|---|---|---|---|"
+    )
+    out = [
+        "",
+        "## Answers: provisional (code-only), ready records",
+        "",
+        "No pass rates: behaviour pass, answer accuracy and citation precision are pending "
+        "the judge (5d).",
+        "",
+        head,
+        _answer_row("all", a["overall"]),
+    ]
+    for title, key in (
+        ("behaviour", "by_behaviour"),
+        ("scheme (a multi-scheme record counts under each)", "by_scheme"),
+        ("language", "by_language"),
+    ):
+        out += ["", f"### By {title}", "", head]
+        out += [_answer_row(name, block) for name, block in a[key].items()]
+    if a["drafts"]["n"]:
+        out += ["", "Drafts (not headline):", "", head, _answer_row("drafts", a["drafts"])]
+    sources = a["overall"]["abstained_by_source"]
+    out += ["", "Abstained by source: " + (_ids([f"{k} {v}" for k, v in sources.items()])) + "."]
+
+    ab = a["abstention"]
+    precision = "n/a" if ab["precision"] is None else f"{ab['tp']}/{ab['tp'] + ab['fp']}"
+    recall = "n/a" if ab["recall"] is None else f"{ab['tp']}/{ab['tp'] + ab['fn']}"
+    out += [
+        "",
+        "### Abstention (provisional)",
+        "",
+        "Positive class: abstain records. Population: ready, non-error records excluding "
+        f"follow_up (n = {ab['population']}; decided by code: {ab['decided']}).",
+        "",
+        f"- Precision: {precision} ({_pct(ab['precision'])}) · Recall: {recall} "
+        f"({_pct(ab['recall'])})",
+        f"- Answered on an abstain record: {_ids(ab['answered_on_abstain'])}",
+        f"- Abstained on an answerable record: {_ids(ab['abstained_on_answerable'])}",
+        f"- Pending judge (answered, no factual sentence): {_ids(ab['pending_judge'])}",
+    ]
+    fu = a["follow_up"]
+    out += [
+        "",
+        "### follow_up (expected to fail until Week 4)",
+        "",
+        f"- n = {fu['n']} · abstained: {_ids(fu['abstained'])} · answered: "
+        f"{_ids(fu['answered'])} · error: {_ids(fu['error'])} · abstention rate: "
+        f"{_pct(fu['abstention_rate'])}",
+        "",
+        "### Blocking findings (decided by code)",
+        "",
+    ]
+    out += [f"- {code}: {', '.join(ids)}" for code, ids in a["blocking"].items()] or ["- none"]
+    out += ["", "### must_not_contain literal matches (flags for review, not verdicts)", ""]
+    out += [f"- {m['id']}: {'; '.join(m['items'])}" for m in a["must_not_contain_literal"]] or [
+        "- none"
+    ]
+    pj = a["pending_judge"]
+    criteria = _ids([f"{k} {v}" for k, v in pj["criteria"].items()])
+    out += [
+        "",
+        "### Pending judge (5d)",
+        "",
+        f"- Records with criteria left for the judge: {pj['records']}. Criteria: {criteria}.",
+    ]
+    if a["errors"]:
+        out.append(f"- Provider errors (--resume re-runs them): {', '.join(a['errors'])}")
+    return out + render_operational(a["operational"])
 
 
 def render_summary(summary: dict) -> str:
@@ -339,13 +658,19 @@ def render_summary(summary: dict) -> str:
         "| Group | n | Recall@5 | MRR@10 | Gold in context | Evidence completeness (gold_mode all) |\n"
         "|---|---|---|---|---|---|"
     )
+    detail = (
+        "no LLM calls"
+        if summary["mode"] == MODE_RETRIEVAL
+        else "answers generated; provisional code-only checks, no judge"
+    )
     out = [
         f"# Eval run {summary['run_id']}",
         "",
-        f"Mode: {summary['mode']} (no LLM calls) · split: {summary['split']} · "
+        f"Mode: {summary['mode']} ({detail}) · split: {summary['split']} · "
         f"status: {summary['status']}"
         + (f" ({summary['status_reason']})" if summary.get("status_reason") else "")
-        + f" · records: {records['completed']}/{records['selected']}",
+        + f" · records: {records['completed']}/{records['selected']}"
+        + (f" · provider errors: {len(records['errors'])}" if "errors" in records else ""),
         f"Dataset SHA-256: {summary['dataset_sha256']}",
         "",
         f"## Retrieval: ready records with gold labels (n = {r['headline']['n']})",
@@ -378,6 +703,8 @@ def render_summary(summary: dict) -> str:
         "missing ranks count as misses.",
         f"- Final set given to the LLM: {contexts}.",
     ]
+    if "answers" in summary:
+        out += render_answers(summary["answers"])
     if records["missing"]:
         out += ["", f"Not run yet: {', '.join(records['missing'])}"]
     return "\n".join(out) + "\n"
@@ -386,24 +713,128 @@ def render_summary(summary: dict) -> str:
 def write_summary(run_dir: Path, run: dict, rows: dict[str, dict], secrets: list[str]) -> str:
     summary = build_summary(run, rows)
     write_json(run_dir / SUMMARY_JSON, summary, secrets)
-    text = render_summary(summary)
-    _guard_secrets(text, secrets, SUMMARY_MD)
+    text = safe_text(render_summary(summary), secrets, SUMMARY_MD)
     (run_dir / SUMMARY_MD).write_text(text, encoding="utf-8", newline="\n")
     return text
+
+
+# ---------------------------------------------------------------- spot-check sample
+
+
+def in_spot_check(run_id: str, record_id: str) -> bool:
+    digest = hashlib.sha256(f"{run_id}:{record_id}".encode()).hexdigest()
+    return int(digest, 16) % 100 < SPOT_CHECK_PERCENT
+
+
+def _spot_entry(row: dict) -> dict:
+    a = row["answer"]
+    return {
+        "id": row["id"],
+        "reason": "sample",
+        "record_status": row["record_status"],
+        "expected_behaviour": row["expected_behaviour"],
+        "question": row["question"],
+        "notices": [n["text"] for n in a["notices"]],
+        "sentences": [
+            {k: s[k] for k in ("text", "is_factual", "citation_numbers", "scheme_id")}
+            for s in a["sentences"]
+        ],
+        "citations": [
+            {
+                k: c[k]
+                for k in (
+                    "number",
+                    "chunk_id",
+                    "doc_id",
+                    "document_title",
+                    "section",
+                    "page_start",
+                    "page_end",
+                )
+            }
+            for c in a["citations"]
+        ],
+        "judge": None,
+        "human": {"verdict": None, "note": None},
+    }
+
+
+def update_spot_check(run_dir: Path, run: dict, rows: dict[str, dict], secrets: list[str]) -> None:
+    """Add newly sampled answered records; existing entries (and any verdicts) are kept."""
+    path = run_dir / SPOT_CHECK
+    if path.exists():
+        data = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        data = {
+            "run_id": run["run_id"],
+            "rule": f'answered records where sha256(run_id + ":" + id) mod 100 < '
+            f"{SPOT_CHECK_PERCENT} (SCORING §6)",
+            "entries": [],
+        }
+    selection = run["fingerprint"]["selection"]
+    have = {e["id"] for e in data["entries"]}
+    for record_id in selection:
+        row = rows.get(record_id)
+        if (
+            row is not None
+            and row.get("status") == "answered"
+            and record_id not in have
+            and in_spot_check(run["run_id"], record_id)
+        ):
+            data["entries"].append(_spot_entry(row))
+    order = {record_id: n for n, record_id in enumerate(selection)}
+    data["entries"].sort(key=lambda e: order.get(e["id"], len(order)))
+    write_json(path, data, secrets)
 
 
 # ---------------------------------------------------------------- run
 
 
+class Interrupt:
+    """First Ctrl-C: finish the current record, then stop. A second one stops at once."""
+
+    def __init__(self) -> None:
+        self._requested = False
+
+    def requested(self) -> bool:
+        return self._requested
+
+    def handle(self, _signum: int, _frame: object) -> None:
+        if self._requested:
+            raise KeyboardInterrupt
+        self._requested = True
+        print(
+            "\nCtrl-C: stopping after the current record (press again to stop now)",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+@contextmanager
+def graceful_interrupt() -> Iterator[Interrupt]:
+    interrupt = Interrupt()
+    try:
+        previous = signal.signal(signal.SIGINT, interrupt.handle)
+        installed = True
+    except ValueError:  # not the main thread: keep the default behaviour
+        installed = False
+    try:
+        yield interrupt
+    finally:
+        if installed:
+            signal.signal(signal.SIGINT, previous)
+
+
 def log_test_run(event: str, run: dict) -> None:
     """One content-free line per test-split access: no paths, questions or results."""
     TEST_RUNS_LOG.parent.mkdir(parents=True, exist_ok=True)
+    prompt = f" prompt={run['settings']['llm_prompt_version']}" if run["mode"] == MODE_FULL else ""
     line = (
         f"{_now()} event={event} run_id={run['run_id']} mode={run['mode']} "
-        f"commit={run['commit']} records={len(run['fingerprint']['selection'])}\n"
+        f"commit={run['commit']} records={len(run['fingerprint']['selection'])}{prompt}"
     )
     with TEST_RUNS_LOG.open("a", encoding="utf-8", newline="\n") as f:
-        f.write(line)
+        f.write(redact(line) + "\n")
 
 
 def new_run_dir(out_root: Path, split: str, mode: str) -> tuple[str, Path]:
@@ -442,32 +873,113 @@ def load_run(run_dir: Path, split: str) -> dict:
     return run
 
 
+def run_retrieval(
+    todo: list[EvalQuestion], retriever: object, results: Path, secrets: list[str]
+) -> None:
+    for n, record in enumerate(todo, 1):
+        with quiet_progress_bars():
+            pipeline = retriever.retrieve(record.question)
+            ranked = retriever.retrieve(record.question, top_k=MRR_K)
+        append_result(results, retrieval_row(record, pipeline, ranked), secrets)
+        print(f"[{n}/{len(todo)}] {record.id}", file=sys.stderr, flush=True)
+
+
+def run_full(
+    todo: list[EvalQuestion],
+    run: dict,
+    settings: Settings,
+    retriever: object,
+    full: FullMode,
+    results: Path,
+    secrets: list[str],
+) -> tuple[int, str | None, str | None]:
+    """(exit code, stop reason, note). Stops before a record when a limit is reached."""
+    from app.rag.answer import answer_question, load_notices
+
+    b = full.backends
+    with graceful_interrupt() as interrupt:
+        pacer = Pacer(full.limits, clock=b.clock, sleep=b.sleep, should_stop=interrupt.requested)
+        llm = PacedLLM(full.llm, pacer, max_retries=settings.llm_max_retries)
+        lookup = b.lookup(retriever, settings)
+        manifest = current_manifest(settings)
+        notices = load_notices(settings.sources_csv)  # loaded once per invocation
+        today = date.fromisoformat(run["today"])  # fixed when the run was created
+        errors_in_row = 0
+        for n, record in enumerate(todo, 1):
+            if interrupt.requested():
+                return 130, "interrupted", None
+            stop = pacer.budget_stop()
+            if stop:
+                reset = pacer.requests_reset_in()
+                note = (
+                    None
+                    if reset is None
+                    else "The daily request limit resets at about "
+                    + (datetime.now(UTC) + timedelta(seconds=reset)).isoformat(timespec="minutes")
+                )
+                return EXIT_STOPPED, f"request budget: {stop}", note
+            llm.start_record()
+            started = b.clock()
+            try:
+                with quiet_progress_bars():
+                    result = answer_question(
+                        record.question,
+                        retriever=retriever,
+                        llm=llm,
+                        lookup=lookup,
+                        manifest=manifest,
+                        today=today,
+                        prompt_version=settings.llm_prompt_version,
+                        notices=notices,
+                    )
+                    ranked = retriever.retrieve(record.question, top_k=MRR_K)
+            except StopRequested:
+                return 130, "interrupted", None
+            usage = llm.usage()
+            row = full_row(record, result, ranked, usage, (b.clock() - started) * 1000)
+            append_result(results, row, secrets)
+            waited = f", waited {usage['wait_s']:.1f} s" if usage["wait_s"] else ""
+            failed = f": {describe_error(row['error'])}" if row["error"] else ""
+            say(
+                f"[{n}/{len(todo)}] {record.id} {result.status}{failed} "
+                f"({usage['requests']} request(s){waited})"
+            )
+            if llm.rate_limited:
+                return EXIT_STOPPED, f"persistent {describe_error(llm.rate_limited)}", None
+            errors_in_row = errors_in_row + 1 if result.status == "error" else 0
+            if errors_in_row >= full.stop_after_errors:
+                return EXIT_STOPPED, f"{errors_in_row} provider errors in a row", None
+    return 0, None, None
+
+
 def execute(
     run_dir: Path,
     run: dict,
     records: dict[str, EvalQuestion],
     settings: Settings,
     factory: RetrieverFactory,
+    full: FullMode | None = None,
 ) -> int:
-    """Run every selected record that has no result yet; always leaves run.json and the
-    summary consistent with results.jsonl, also on errors and Ctrl-C."""
+    """Run every selected record that still needs a result; always leaves run.json and the
+    summary consistent with results.jsonl, also on errors, limits and Ctrl-C."""
     secrets = settings.secret_values()
     results = run_dir / RESULTS_FILE
+    selection = run["fingerprint"]["selection"]
     rows, _, _ = load_results(results)
-    todo = [records[i] for i in run["fingerprint"]["selection"] if i not in rows]
+    todo = [records[i] for i in selection if needs_run(rows.get(i))]
     run.update(status="running", status_reason=None, updated_at=_now())
     write_json(run_dir / RUN_FILE, run, secrets)
-    exit_code, reason = 0, None
+    exit_code, reason, note = 0, None, None
     try:
         if todo:
             with ExitStack() as stack:
                 retriever = factory(settings, indexed_schemes(settings), stack)
-                for n, record in enumerate(todo, 1):
-                    with quiet_progress_bars():
-                        pipeline = retriever.retrieve(record.question)
-                        ranked = retriever.retrieve(record.question, top_k=MRR_K)
-                    append_result(results, retrieval_row(record, pipeline, ranked), secrets)
-                    print(f"[{n}/{len(todo)}] {record.id}", file=sys.stderr, flush=True)
+                if full is None:
+                    run_retrieval(todo, retriever, results, secrets)
+                else:
+                    exit_code, reason, note = run_full(
+                        todo, run, settings, retriever, full, results, secrets
+                    )
     except KeyboardInterrupt:
         exit_code, reason = 130, "interrupted"
     except Exception as exc:
@@ -475,23 +987,41 @@ def execute(
         raise
     finally:
         rows, _, _ = load_results(results)
-        done = sum(1 for i in run["fingerprint"]["selection"] if i in rows)
-        complete = done == len(run["fingerprint"]["selection"]) and reason is None
+        done = sum(1 for i in selection if not needs_run(rows.get(i)))
+        if reason is None and done < len(selection):  # full mode: records ended in an error
+            exit_code, reason = EXIT_STOPPED, "provider errors: --resume re-runs those records"
+        complete = done == len(selection) and reason is None
+        counts = {"selected": len(selection), "completed": done}
+        if run["mode"] == MODE_FULL:
+            counts["errors"] = sum(
+                1 for i in selection if (rows.get(i) or {}).get("status") == "error"
+            )
         run.update(
             status="complete" if complete else "partial",
             status_reason=None if complete else reason,
             updated_at=_now(),
-            counts={"selected": len(run["fingerprint"]["selection"]), "completed": done},
+            counts=counts,
         )
         write_json(run_dir / RUN_FILE, run, secrets)
         text = write_summary(run_dir, run, rows, secrets)
-    print(text)
-    print(f"Run folder: {run_dir}", file=sys.stderr)
+        if run["mode"] == MODE_FULL:
+            update_spot_check(run_dir, run, rows, secrets)
+    print(text)  # already masked by write_summary
+    if not complete:
+        say(f"Stopped: {reason}")
+        if note:
+            say(note)
+        extra = " --split test --file <test file> --out <folder>" if run["split"] == "test" else ""
+        say(f"Resume with: uv run python -m eval.run_eval --resume {run['run_id']}{extra}")
+    say(f"Run folder: {run_dir}")
     return exit_code
 
 
 def main(
-    argv: list[str] | None = None, *, retriever_factory: RetrieverFactory | None = None
+    argv: list[str] | None = None,
+    *,
+    retriever_factory: RetrieverFactory | None = None,
+    backends: Backends | None = None,
 ) -> int:
     for stream in (sys.stdout, sys.stderr):  # redirected output on Windows defaults to cp1252
         if hasattr(stream, "reconfigure"):
@@ -511,6 +1041,15 @@ def main(
     )
     parser.add_argument("--ids", help="comma-separated record ids (new runs only)")
     parser.add_argument("--limit", type=int, help="first N selected records (new runs only)")
+    pacing = parser.add_argument_group("full mode pacing (each invocation)")
+    pacing.add_argument("--tpm", type=int, help=f"tokens per minute (default {DEFAULT_TPM})")
+    pacing.add_argument("--rpd", type=int, help=f"requests per day (default {DEFAULT_RPD})")
+    pacing.add_argument("--max-requests", type=int, help="stop before exceeding N requests")
+    pacing.add_argument(
+        "--stop-after-errors",
+        type=int,
+        help=f"stop after N provider errors in a row (default {DEFAULT_STOP_AFTER_ERRORS})",
+    )
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--resume", metavar="RUN_ID")
     action.add_argument("--summarize", metavar="RUN_ID")
@@ -520,15 +1059,31 @@ def main(
     existing = args.resume or args.summarize
     if existing and (args.ids or args.limit is not None):
         parser.error("--ids and --limit apply to new runs only")
+    if existing and args.retrieval_only:
+        parser.error("--retrieval-only applies to new runs only (a run keeps its mode)")
     if existing and not RUN_ID.fullmatch(existing):
         parser.error(f"not a run id: {existing!r}")
     if existing and RUN_ID.fullmatch(existing).group(1) != args.split:
         # Checked from the id alone, so a dev command never opens a test run's files.
         parser.error(f"{existing} is not a {args.split} run")
-    if not existing and not args.retrieval_only:
-        parser.error("full mode (answer generation) is not implemented yet: use --retrieval-only")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be at least 1")
+    limits = {
+        "--tpm": args.tpm,
+        "--rpd": args.rpd,
+        "--max-requests": args.max_requests,
+        "--stop-after-errors": args.stop_after_errors,
+    }
+    given = [flag for flag, value in limits.items() if value is not None]
+    full_run = (
+        RUN_ID.fullmatch(args.resume).group(2) == MODE_FULL
+        if args.resume
+        else not (args.summarize or args.retrieval_only)
+    )
+    if given and not full_run:
+        parser.error(f"{', '.join(given)}: only for full-mode runs")
+    if any(limits[flag] < 1 for flag in given):
+        parser.error(f"{', '.join(given)} must be at least 1")
     if args.split == "test":
         if args.out is None:
             parser.error("--split test needs --out <folder outside the repository>")
@@ -543,13 +1098,16 @@ def main(
         print(f"Refused: {exc}", file=sys.stderr)
         return 2
     out_root = Path(os.path.realpath(args.out)) if args.out else REPORTS_DIR
+    backends = backends or Backends()
+    if retriever_factory is not None:
+        backends = replace(backends, retriever=retriever_factory)
 
     try:
         if args.summarize:
             return summarize(out_root / args.summarize, args.split)
-        return run_or_resume(args, path, out_root, retriever_factory or make_retriever)
+        return run_or_resume(args, path, out_root, backends)
     except RunError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        say(f"Error: {exc}")
         return 1
 
 
@@ -565,9 +1123,37 @@ def summarize(run_dir: Path, split: str) -> int:
     return 0
 
 
-def run_or_resume(
-    args: argparse.Namespace, path: Path, out_root: Path, factory: RetrieverFactory
-) -> int:
+def open_full_mode(settings: Settings, args: argparse.Namespace, backends: Backends) -> FullMode:
+    """Create the LLM provider first, so a missing key fails before anything is written."""
+    from app.llm.provider import LLMError
+
+    backends.logging(settings)
+    try:
+        llm = backends.llm(settings)
+    except LLMError as exc:
+        info = sanitize_provider_error(str(exc), max_retries=settings.llm_max_retries)
+        raise RunError(f"cannot create the LLM provider: {describe_error(info)}") from None
+    limits = Limits(
+        tpm=args.tpm or DEFAULT_TPM,
+        rpd=args.rpd or DEFAULT_RPD,
+        max_requests=args.max_requests,
+        output_tokens=settings.llm_max_completion_tokens,
+    )
+    return FullMode(
+        llm=llm,
+        limits=limits,
+        stop_after_errors=args.stop_after_errors or DEFAULT_STOP_AFTER_ERRORS,
+        backends=backends,
+    )
+
+
+def _close(llm: object) -> None:
+    close = getattr(llm, "close", None)
+    if close is not None:
+        close()
+
+
+def run_or_resume(args: argparse.Namespace, path: Path, out_root: Path, backends: Backends) -> int:
     settings = get_settings()
     try:
         chunks, chunk_source = current_chunks(settings)
@@ -599,51 +1185,70 @@ def run_or_resume(
         changed = fingerprint_diff(run["fingerprint"], current)
         if changed:
             raise RunError("cannot resume, changed since the run started: " + ", ".join(changed))
-        rows, lines, partial = load_results(run_dir / RESULTS_FILE)
-        if partial:  # drop the line a crash left half-written, keep every complete one
-            data = b"".join(line + b"\n" for line in lines)
-            tmp = run_dir / (RESULTS_FILE + ".tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, run_dir / RESULTS_FILE)
-            run.setdefault("repairs", []).append(
-                {"at": _now(), "dropped_incomplete_line_bytes": partial}
-            )
-        if args.split == "test":
-            log_test_run("resume", run)
-        return execute(run_dir, run, records, settings, factory)
+        full = open_full_mode(settings, args, backends) if run["mode"] == MODE_FULL else None
+        try:
+            rows, lines, partial = load_results(run_dir / RESULTS_FILE)
+            if partial:  # drop the line a crash left half-written, keep every complete one
+                data = b"".join(line + b"\n" for line in lines)
+                tmp = run_dir / (RESULTS_FILE + ".tmp")
+                tmp.write_bytes(data)
+                replace_file(tmp, run_dir / RESULTS_FILE)
+                run.setdefault("repairs", []).append(
+                    {"at": _now(), "dropped_incomplete_line_bytes": partial}
+                )
+            if full is not None:
+                run["pacing"] = {
+                    **full.limits.as_dict(),
+                    "stop_after_errors": full.stop_after_errors,
+                }
+            if args.split == "test":
+                log_test_run("resume", run)
+            return execute(run_dir, run, records, settings, backends.retriever, full)
+        finally:
+            if full is not None:
+                _close(full.llm)
 
     selection = select(report.records, args.ids, args.limit)
-    mode = MODE_RETRIEVAL
-    run_id, run_dir = new_run_dir(out_root, args.split, mode)
-    shown = path.resolve()
-    shown = (
-        shown.relative_to(PROJECT_ROOT).as_posix()
-        if shown.is_relative_to(PROJECT_ROOT)
-        else str(shown)
-    )
-    fp = fingerprint(
-        settings, mode=mode, split=args.split, dataset_sha256=report.sha256, selection=selection
-    )
-    run = {
-        "run_id": run_id,
-        "mode": mode,
-        "split": args.split,
-        "status": "running",
-        "status_reason": None,
-        "created_at": _now(),
-        "updated_at": _now(),
-        "commit": _git_commit(),
-        "dataset": {"file": shown, "sha256": report.sha256, "records": len(report.records)},
-        "settings": {key: getattr(settings, key) for key in RECORDED_SETTINGS},
-        "fingerprint": fp,
-        "fingerprint_sha256": _sha256_bytes(json.dumps(fp, sort_keys=True).encode()),
-        "counts": {"selected": len(selection), "completed": 0},
-        "repairs": [],
-    }
-    write_json(run_dir / RUN_FILE, run, secrets)
-    if args.split == "test":
-        log_test_run("start", run)
-    return execute(run_dir, run, records, settings, factory)
+    mode = MODE_RETRIEVAL if args.retrieval_only else MODE_FULL
+    full = open_full_mode(settings, args, backends) if mode == MODE_FULL else None
+    try:
+        run_id, run_dir = new_run_dir(out_root, args.split, mode)
+        shown = path.resolve()
+        shown = (
+            shown.relative_to(PROJECT_ROOT).as_posix()
+            if shown.is_relative_to(PROJECT_ROOT)
+            else str(shown)
+        )
+        fp = fingerprint(
+            settings, mode=mode, split=args.split, dataset_sha256=report.sha256, selection=selection
+        )
+        recorded = RECORDED_SETTINGS + (RECORDED_LLM_SETTINGS if full is not None else ())
+        run = {
+            "run_id": run_id,
+            "mode": mode,
+            "split": args.split,
+            "status": "running",
+            "status_reason": None,
+            "created_at": _now(),
+            "updated_at": _now(),
+            "commit": _git_commit(),
+            "dataset": {"file": shown, "sha256": report.sha256, "records": len(report.records)},
+            "settings": {key: getattr(settings, key) for key in recorded},
+            "fingerprint": fp,
+            "fingerprint_sha256": _sha256_bytes(json.dumps(fp, sort_keys=True).encode()),
+            "counts": {"selected": len(selection), "completed": 0},
+            "repairs": [],
+        }
+        if full is not None:
+            run["today"] = date.today().isoformat()  # kept for the whole run, also on resume
+            run["pacing"] = {**full.limits.as_dict(), "stop_after_errors": full.stop_after_errors}
+        write_json(run_dir / RUN_FILE, run, secrets)
+        if args.split == "test":
+            log_test_run("start", run)
+        return execute(run_dir, run, records, settings, backends.retriever, full)
+    finally:
+        if full is not None:
+            _close(full.llm)
 
 
 if __name__ == "__main__":
