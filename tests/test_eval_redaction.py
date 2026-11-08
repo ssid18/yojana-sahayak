@@ -55,3 +55,83 @@ def test_masked_json_stays_valid() -> None:
     data = {"note": 'api_key="fictional123" and Bearer abc', "id": "org_01fictional9xyz"}
     masked = json.loads(redact(json.dumps(data)))
     assert masked == {"note": f'api_key="{REDACTED}" and Bearer {REDACTED}', "id": REDACTED_ID}
+
+
+LONG_URL = (
+    "https://pmay-urban.gov.in/uploads/guidelines/"
+    "PMAYU2OperationalGuidelinesFinalVersion2024Rev3.pdf#page=17"
+)
+
+
+def realistic_row() -> dict:
+    """A full-mode result line as the runner writes it (fictional content)."""
+    return {
+        "id": "d031",
+        "question": "What are the annual income limits for EWS, LIG and MIG under PMAY-U 2.0?",
+        "context": ["73ca23f4db987b3c", "0eddcf43440ab073", "e4b1adfc4bc7a7cb"],
+        "answer": {
+            "sentences": [
+                {
+                    "text": "PMAY-U: The annual income limit for EWS is up to ₹3 lakh, for LIG "
+                    "up to ₹6 lakh, and for MIG up to ₹9 lakh.",
+                    "is_factual": True,
+                    "chunk_ids": ["73ca23f4db987b3c"],
+                    "citation_numbers": [1],
+                },
+                {"text": "पात्रता के लिए आधिकारिक पोर्टल देखें।", "is_factual": False},
+            ],
+            "citations": [
+                {
+                    "number": 1,
+                    "chunk_id": "73ca23f4db987b3c",
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "section": "Interest Subsidy Scheme (ISS)",
+                    "link": LONG_URL,
+                },
+                {
+                    "number": 2,
+                    "chunk_id": "65a4786d7fd8bc89",
+                    "doc_id": "pm_kisan_operational_guidelines",
+                    "link": "https://pmkisan.gov.in/Documents/"
+                    "RevisedPM-KISANOperationalGuidelines(English).pdf#page=3",
+                },
+            ],
+        },
+        "fingerprint_sha256": hashlib.sha256(b"run").hexdigest(),
+    }
+
+
+def test_realistic_records_pass_through_unchanged_with_zero_counts() -> None:
+    from eval.redaction import RULE_NAMES, redact_counts
+
+    for text in (json.dumps(realistic_row(), ensure_ascii=False), json.dumps(realistic_row())):
+        masked, counts = redact_counts(text)
+        assert masked == text
+        assert counts == dict.fromkeys(RULE_NAMES, 0)
+
+
+def test_long_mixed_case_url_segments_survive_but_ids_in_urls_do_not() -> None:
+    from eval.redaction import redact_counts
+
+    # The same token outside a URL still looks like a key and is masked.
+    assert redact("PMAYU2OperationalGuidelinesFinalVersion2024Rev3") == REDACTED_KEY
+    assert redact(LONG_URL) == LONG_URL
+    masked, counts = redact_counts("see https://example.gov.in/a?org=org_01fictional9xyz end")
+    assert masked == f"see https://example.gov.in/a?org={REDACTED_ID} end"
+    assert counts["account_id"] == 1 and counts["long_token"] == 0
+
+
+def test_counts_are_per_rule_and_never_carry_values() -> None:
+    from eval.redaction import redact_counts
+
+    text = "org_01fictional9xyz proj_02fictional8abc gsk_FictionalKey1234567890 Bearer abc123"
+    _, counts = redact_counts(text)
+    assert counts == {
+        "bearer_token": 1,
+        "credential": 0,
+        "groq_key": 1,
+        "sk_key": 0,
+        "account_id": 2,
+        "long_token": 0,
+    }
+    assert all(isinstance(n, int) for n in counts.values())

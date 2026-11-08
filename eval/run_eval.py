@@ -19,7 +19,10 @@ provisional checks from eval/checks.py. Nothing is judged: behaviour pass, answe
 and citation precision are left to the judge (Step 5d).
 
 Run folder (dev: eval/reports/<run_id>/; test: under --out, outside the repository):
-- run.json: fingerprint, recorded settings, status (running / complete / partial);
+- run.json: fingerprint, recorded settings, status (running / complete / partial), one
+  `segments` entry per start or resume (time, the run's `today` and fingerprint, commit
+  as diagnostic metadata, usage, end status), and `redaction`: masks applied per file and
+  rule (counts only; run.json does not count its own);
 - results.jsonl: one line per record, appended and flushed to disk as each one finishes;
 - summary.json, summary.md: rebuilt from results.jsonl (also by --summarize). They hold no
   timestamps, so rebuilding them reproduces the same bytes; run.json records the times;
@@ -36,9 +39,18 @@ loaded or read, needs --out outside the repository, and adds one content-free li
 eval/reports/test_runs.log.
 
 Full mode stops by itself and marks the run partial (exit code 3) when the daily request
-budget or --max-requests would be exceeded, when a 429 persists after the provider's own
-retries, or after --stop-after-errors provider errors in a row. Ctrl-C finishes the
-current record first (exit code 130); a second Ctrl-C stops at once.
+budget or --max-requests would be exceeded, on a daily-limit 429 (tokens / requests per
+day, or retry-after over 120 s: not retried; run.json records Groq's try-again time as
+`provider_try_again_at`, which is not a resume time), when a per-minute 429 persists after
+the provider's own retries, or after --stop-after-errors provider errors in a row. Ctrl-C
+finishes the current record first (exit code 130); a second Ctrl-C stops at once.
+
+Developer-only diagnostics: for model output the user never saw (every call of an
+abstained or error record, earlier attempts of an answered one, and an answer's final
+attempt when sentences were dropped) the per-call usage log keeps the model's parsed
+output as `discarded_model_output`: sentences, factual flags, citations, abstain flag.
+It is never shown to users, never used by a metric, never in spot_check.json and never
+judge input; the judge scores only what the user saw.
 
 Provider error text is never written or printed: run files, summaries and console
 messages carry only its sanitized fields (eval.pacing.sanitize_provider_error), and
@@ -87,10 +99,12 @@ from eval.pacing import (
     Pacer,
     StopRequested,
     describe_error,
+    retry_allowed,
     sanitize_provider_error,
+    try_again_in,
 )
 from eval.progress import quiet_progress_bars
-from eval.redaction import redact
+from eval.redaction import RULE_NAMES, redact_counts
 
 REPORTS_DIR = EVAL_DIR / "reports"
 TEST_RUNS_LOG = REPORTS_DIR / "test_runs.log"
@@ -152,6 +166,15 @@ def _sha256_file(path: Path) -> str:
     return _sha256_bytes(path.read_bytes()) if path.exists() else "missing"
 
 
+def _sha256_source(path: Path) -> str:
+    """sha256 of a source file with CRLF line endings hashed as LF, so a line-ending
+    rewrite (a checkout, stash or editor save) does not change the fingerprint. The file
+    itself is never changed; any other byte change still changes the hash."""
+    if not path.exists():
+        return "missing"
+    return _sha256_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+
+
 def _guard_secrets(text: str, secrets: list[str], name: str) -> None:
     if any(secret and secret in text for secret in secrets):
         raise RunError(f"refusing to write a configured secret to {name}")
@@ -172,17 +195,47 @@ def replace_file(
             sleep(0.05 * 2**attempt)
 
 
+CONSOLE = "console"
+
+
+class MaskLog:
+    """Masks applied per file and rule (counts only, never values). Files that are
+    appended to (results.jsonl, the console, test_runs.log) accumulate across segments;
+    files that are rewritten (summaries, spot check) keep the counts of their latest
+    write. run.json cannot count itself and is left out."""
+
+    def __init__(self) -> None:
+        self.counts: dict[str, dict[str, int]] = {}
+
+    def start(self, previous: dict | None = None) -> None:
+        self.counts = {name: dict(c) for name, c in (previous or {}).items()}
+
+    def add(self, name: str, counts: dict[str, int], *, appended: bool) -> None:
+        base = self.counts.get(name) if appended else None
+        self.counts[name] = {rule: (base or {}).get(rule, 0) + counts[rule] for rule in RULE_NAMES}
+
+    def snapshot(self) -> dict[str, dict[str, int]]:
+        return {name: dict(self.counts[name]) for name in sorted(self.counts) if name != RUN_FILE}
+
+
+MASKS = MaskLog()
+
+
 def say(message: object) -> None:
     """Console messages (stderr), masked like every run file."""
-    print(redact(str(message)), file=sys.stderr, flush=True)
+    text, counts = redact_counts(str(message))
+    MASKS.add(CONSOLE, counts, appended=True)
+    print(text, file=sys.stderr, flush=True)
 
 
-def safe_text(text: str, secrets: list[str], name: str) -> str:
+def safe_text(text: str, secrets: list[str], name: str, *, appended: bool = False) -> str:
     """Text fit to write: a configured secret anywhere refuses the write (checked on the
     raw text, so masking can never hide part of one), then id- and key-like strings are
-    masked."""
+    masked and the masks counted."""
     _guard_secrets(text, secrets, name)
-    return redact(text)
+    masked, counts = redact_counts(text)
+    MASKS.add(name, counts, appended=appended)
+    return masked
 
 
 def write_json(path: Path, data: dict, secrets: list[str]) -> None:
@@ -193,9 +246,16 @@ def write_json(path: Path, data: dict, secrets: list[str]) -> None:
     replace_file(tmp, path)
 
 
+def write_run(run_dir: Path, run: dict, secrets: list[str]) -> None:
+    """run.json, with the current mask counts of the other run files."""
+    run["redaction"] = MASKS.snapshot()
+    write_json(run_dir / RUN_FILE, run, secrets)
+
+
 def append_result(path: Path, row: dict, secrets: list[str]) -> None:
     """One line per record, flushed and synced so a crash loses at most the line in progress."""
-    line = safe_text(json.dumps(row, ensure_ascii=False), secrets, path.name) + "\n"
+    line = safe_text(json.dumps(row, ensure_ascii=False), secrets, path.name, appended=True)
+    line += "\n"
     with path.open("a", encoding="utf-8", newline="\n") as f:
         f.write(line)
         f.flush()
@@ -260,7 +320,8 @@ def fingerprint_diff(old: dict, new: dict) -> list[str]:
 
 
 def code_fingerprint() -> str:
-    """sha256 over the source files that can change results (tracked or not)."""
+    """sha256 over the source files that can change results (tracked or not), with
+    line endings normalized (see _sha256_source)."""
     digest = hashlib.sha256()
     for top in CODE_DIRS:
         for path in sorted((PROJECT_ROOT / top).rglob("*")):
@@ -271,7 +332,7 @@ def code_fingerprint() -> str:
                 and "__pycache__" not in rel.parts
                 and not rel.is_relative_to(REPORTS_DIR.relative_to(PROJECT_ROOT))
             ):
-                digest.update(f"{rel.as_posix()}\n{_sha256_file(path)}\n".encode())
+                digest.update(f"{rel.as_posix()}\n{_sha256_source(path)}\n".encode())
     return digest.hexdigest()
 
 
@@ -301,7 +362,7 @@ def llm_fingerprint(settings: Settings) -> dict:
     notices = json.dumps(load_notices(settings.sources_csv), sort_keys=True, ensure_ascii=False)
     return {
         **{key: getattr(settings, key) for key in LLM_FINGERPRINT_SETTINGS},
-        "prompt_sha256": _sha256_file(PROMPT_DIR / f"{settings.llm_prompt_version}.md"),
+        "prompt_sha256": _sha256_source(PROMPT_DIR / f"{settings.llm_prompt_version}.md"),
         "notices_sha256": _sha256_bytes(notices.encode()),
     }
 
@@ -361,10 +422,11 @@ def make_retriever(settings: Settings, indexed: list[str], stack: ExitStack) -> 
 
 
 def make_llm(settings: Settings) -> object:
-    """The configured provider, as scripts/ask.py creates it."""
+    """The configured provider, as scripts/ask.py creates it, plus the eval's retry hook:
+    a daily-limit 429 is not retried (eval.pacing.retry_allowed)."""
     from app.llm.provider import GroqProvider
 
-    return GroqProvider(settings)
+    return GroqProvider(settings, should_retry=retry_allowed)
 
 
 def make_lookup(retriever: object, settings: Settings) -> Callable:
@@ -392,6 +454,7 @@ class Backends:
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
     logging: Callable[[Settings], None] = setup_logging
+    today: Callable[[], date] = date.today  # read once, when a full run starts
 
 
 @dataclass
@@ -482,6 +545,18 @@ def full_row(
     return row
 
 
+def discarded_outputs(result: object, outputs: list[dict | None]) -> dict[int, dict]:
+    """Model output the user never saw, wholly or partly (developer-only diagnostics):
+    every call of an abstained or error record; for an answered record, the earlier
+    attempts, and the final one too when sentences were dropped from it."""
+    last = len(outputs) - 1
+    if result.status == "answered":
+        keep = [*range(last), *([last] if result.dropped else [])]
+    else:
+        keep = list(range(len(outputs)))
+    return {i: outputs[i] for i in keep if outputs[i] is not None}
+
+
 # ---------------------------------------------------------------- summary
 
 
@@ -511,7 +586,8 @@ def build_summary(run: dict, rows: dict[str, dict]) -> dict:
         "retrieval": summarize_retrieval(present),
     }
     if full:
-        summary["answers"] = summarize_answers(present)
+        max_tokens = run.get("settings", {}).get("llm_max_completion_tokens")
+        summary["answers"] = summarize_answers(present, max_tokens)
     return summary
 
 
@@ -574,6 +650,29 @@ def render_operational(op: dict) -> list[str]:
         f"- Tokens per record: {tokens}.",
         f"- Prompt estimate (characters / 3) vs actual, mean over {est['calls']} call(s): "
         f"{_whole(est['mean_estimated'])} vs {_whole(est['mean_actual'])}.",
+        _near_cap_line(op.get("near_cap")),
+    ]
+
+
+def _near_cap_line(near: dict | None) -> str:
+    if not near or near["threshold_tokens"] is None:
+        return "- Near the completion cap: n/a (output limit not recorded)."
+    return (
+        f"- Near the completion cap (an attempt used >= {near['threshold_tokens']} completion "
+        f"tokens, 80% of the limit): {near['records']} record(s)"
+        + (f" ({', '.join(near['ids'])})" if near["ids"] else "")
+        + "."
+    )
+
+
+def _confusion_lines(view: dict) -> list[str]:
+    precision = "n/a" if view["precision"] is None else f"{view['tp']}/{view['tp'] + view['fp']}"
+    recall = "n/a" if view["recall"] is None else f"{view['tp']}/{view['tp'] + view['fn']}"
+    return [
+        f"- Precision: {precision} ({_pct(view['precision'])}) · Recall: {recall} "
+        f"({_pct(view['recall'])})",
+        f"- Answered on an abstain record: {_ids(view['answered_on_abstain'])}",
+        f"- Abstained on an answerable record: {_ids(view['abstained_on_answerable'])}",
     ]
 
 
@@ -587,8 +686,7 @@ def render_answers(a: dict) -> list[str]:
         "",
         "## Answers: provisional (code-only), ready records",
         "",
-        "No pass rates: behaviour pass, answer accuracy and citation precision are pending "
-        "the judge (5d).",
+        a["label"][:1].upper() + a["label"][1:],  # the same label as summary.json
         "",
         head,
         _answer_row("all", a["overall"]),
@@ -606,8 +704,10 @@ def render_answers(a: dict) -> list[str]:
     out += ["", "Abstained by source: " + (_ids([f"{k} {v}" for k, v in sources.items()])) + "."]
 
     ab = a["abstention"]
-    precision = "n/a" if ab["precision"] is None else f"{ab['tp']}/{ab['tp'] + ab['fp']}"
-    recall = "n/a" if ab["recall"] is None else f"{ab['tp']}/{ab['tp'] + ab['fn']}"
+    model = ab["model_chosen_only"]
+    forced = [
+        f"{source} ({', '.join(ids)})" for source, ids in ab["forced_abstentions"].items() if ids
+    ]
     out += [
         "",
         "### Abstention (provisional)",
@@ -615,11 +715,17 @@ def render_answers(a: dict) -> list[str]:
         "Positive class: abstain records. Population: ready, non-error records excluding "
         f"follow_up (n = {ab['population']}; decided by code: {ab['decided']}).",
         "",
-        f"- Precision: {precision} ({_pct(ab['precision'])}) · Recall: {recall} "
-        f"({_pct(ab['recall'])})",
-        f"- Answered on an abstain record: {_ids(ab['answered_on_abstain'])}",
-        f"- Abstained on an answerable record: {_ids(ab['abstained_on_answerable'])}",
+        "All pipeline abstentions:",
+        "",
+        *_confusion_lines(ab),
         f"- Pending judge (answered, no factual sentence): {_ids(ab['pending_judge'])}",
+        "",
+        "Sensitivity view, abstentions the model chose (abstain=true) only; records the "
+        f"pipeline forced to abstain are left out (n = {model['population']}; decided: "
+        f"{model['decided']}):",
+        "",
+        *_confusion_lines(model),
+        "- Forced abstentions by source: " + ("; ".join(forced) if forced else "none"),
     ]
     fu = a["follow_up"]
     out += [
@@ -833,8 +939,10 @@ def log_test_run(event: str, run: dict) -> None:
         f"{_now()} event={event} run_id={run['run_id']} mode={run['mode']} "
         f"commit={run['commit']} records={len(run['fingerprint']['selection'])}{prompt}"
     )
+    masked, counts = redact_counts(line)
+    MASKS.add(TEST_RUNS_LOG.name, counts, appended=True)
     with TEST_RUNS_LOG.open("a", encoding="utf-8", newline="\n") as f:
-        f.write(redact(line) + "\n")
+        f.write(masked + "\n")
 
 
 def new_run_dir(out_root: Path, split: str, mode: str) -> tuple[str, Path]:
@@ -881,7 +989,19 @@ def run_retrieval(
             pipeline = retriever.retrieve(record.question)
             ranked = retriever.retrieve(record.question, top_k=MRR_K)
         append_result(results, retrieval_row(record, pipeline, ranked), secrets)
-        print(f"[{n}/{len(todo)}] {record.id}", file=sys.stderr, flush=True)
+        say(f"[{n}/{len(todo)}] {record.id}")
+
+
+DAILY_STOP_MESSAGE = (
+    "Stopped: daily limit. Resume once the daily token budget has reset (check the Groq "
+    "console); resuming at the provider's try-again time will run about one record."
+)
+
+
+def _utc_in(seconds: float | None) -> str | None:
+    if seconds is None:
+        return None
+    return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
 def run_full(
@@ -892,14 +1012,17 @@ def run_full(
     full: FullMode,
     results: Path,
     secrets: list[str],
-) -> tuple[int, str | None, str | None]:
-    """(exit code, stop reason, note). Stops before a record when a limit is reached."""
+    meter: dict,
+) -> tuple[int, str | None, list[str]]:
+    """(exit code, stop reason, console lines for the stop). Stops before a record when a
+    limit is reached. `meter` receives the PacedLLM and Pacer, for the segment's usage."""
     from app.rag.answer import answer_question, load_notices
 
     b = full.backends
     with graceful_interrupt() as interrupt:
         pacer = Pacer(full.limits, clock=b.clock, sleep=b.sleep, should_stop=interrupt.requested)
-        llm = PacedLLM(full.llm, pacer, max_retries=settings.llm_max_retries)
+        llm = PacedLLM(full.llm, pacer, max_retries=settings.llm_max_retries, capture_outputs=True)
+        meter |= {"llm": llm, "pacer": pacer}
         lookup = b.lookup(retriever, settings)
         manifest = current_manifest(settings)
         notices = load_notices(settings.sources_csv)  # loaded once per invocation
@@ -907,17 +1030,14 @@ def run_full(
         errors_in_row = 0
         for n, record in enumerate(todo, 1):
             if interrupt.requested():
-                return 130, "interrupted", None
+                return 130, "interrupted", ["Stopped: interrupted"]
             stop = pacer.budget_stop()
             if stop:
-                reset = pacer.requests_reset_in()
-                note = (
-                    None
-                    if reset is None
-                    else "The daily request limit resets at about "
-                    + (datetime.now(UTC) + timedelta(seconds=reset)).isoformat(timespec="minutes")
-                )
-                return EXIT_STOPPED, f"request budget: {stop}", note
+                lines = [f"Stopped: request budget: {stop}"]
+                reset = _utc_in(pacer.requests_reset_in())
+                if reset:
+                    lines.append(f"The daily request limit resets at about {reset}")
+                return EXIT_STOPPED, f"request budget: {stop}", lines
             llm.start_record()
             started = b.clock()
             try:
@@ -934,8 +1054,11 @@ def run_full(
                     )
                     ranked = retriever.retrieve(record.question, top_k=MRR_K)
             except StopRequested:
-                return 130, "interrupted", None
+                return 130, "interrupted", ["Stopped: interrupted"]
             usage = llm.usage()
+            # Developer-only diagnostics: model output the user never saw.
+            for i, output in discarded_outputs(result, llm.outputs()).items():
+                usage["calls"][i]["discarded_model_output"] = output
             row = full_row(record, result, ranked, usage, (b.clock() - started) * 1000)
             append_result(results, row, secrets)
             waited = f", waited {usage['wait_s']:.1f} s" if usage["wait_s"] else ""
@@ -944,12 +1067,27 @@ def run_full(
                 f"[{n}/{len(todo)}] {record.id} {result.status}{failed} "
                 f"({usage['requests']} request(s){waited})"
             )
+            if llm.daily_limited:
+                info = llm.daily_limited
+                run["provider_try_again_at"] = _utc_in(try_again_in(info))
+                return (
+                    EXIT_STOPPED,
+                    f"daily limit: {describe_error(info)}",
+                    [
+                        DAILY_STOP_MESSAGE,
+                        f"Detail: {describe_error(info)}",
+                        "Provider try-again time (Groq's, UTC; not a resume time): "
+                        + (run["provider_try_again_at"] or "not stated"),
+                    ],
+                )
             if llm.rate_limited:
-                return EXIT_STOPPED, f"persistent {describe_error(llm.rate_limited)}", None
+                reason = f"persistent {describe_error(llm.rate_limited)}"
+                return EXIT_STOPPED, reason, [f"Stopped: {reason}"]
             errors_in_row = errors_in_row + 1 if result.status == "error" else 0
             if errors_in_row >= full.stop_after_errors:
-                return EXIT_STOPPED, f"{errors_in_row} provider errors in a row", None
-    return 0, None, None
+                reason = f"{errors_in_row} provider errors in a row"
+                return EXIT_STOPPED, reason, [f"Stopped: {reason}"]
+    return 0, None, []
 
 
 def execute(
@@ -965,11 +1103,14 @@ def execute(
     secrets = settings.secret_values()
     results = run_dir / RESULTS_FILE
     selection = run["fingerprint"]["selection"]
-    rows, _, _ = load_results(results)
+    rows, lines_before, _ = load_results(results)
     todo = [records[i] for i in selection if needs_run(rows.get(i))]
     run.update(status="running", status_reason=None, updated_at=_now())
-    write_json(run_dir / RUN_FILE, run, secrets)
-    exit_code, reason, note = 0, None, None
+    if run["mode"] == MODE_FULL:
+        run["provider_try_again_at"] = None  # set again only by a new daily-limit stop
+    segment = start_segment(run)
+    write_run(run_dir, run, secrets)
+    exit_code, reason, stop_lines, meter = 0, None, [], {}
     try:
         if todo:
             with ExitStack() as stack:
@@ -977,8 +1118,8 @@ def execute(
                 if full is None:
                     run_retrieval(todo, retriever, results, secrets)
                 else:
-                    exit_code, reason, note = run_full(
-                        todo, run, settings, retriever, full, results, secrets
+                    exit_code, reason, stop_lines = run_full(
+                        todo, run, settings, retriever, full, results, secrets, meter
                     )
     except KeyboardInterrupt:
         exit_code, reason = 130, "interrupted"
@@ -986,7 +1127,7 @@ def execute(
         exit_code, reason = 1, f"error: {type(exc).__name__}"
         raise
     finally:
-        rows, _, _ = load_results(results)
+        rows, lines_after, _ = load_results(results)
         done = sum(1 for i in selection if not needs_run(rows.get(i)))
         if reason is None and done < len(selection):  # full mode: records ended in an error
             exit_code, reason = EXIT_STOPPED, "provider errors: --resume re-runs those records"
@@ -1002,19 +1143,55 @@ def execute(
             updated_at=_now(),
             counts=counts,
         )
-        write_json(run_dir / RUN_FILE, run, secrets)
+        end_segment(segment, run, len(lines_after) - len(lines_before), meter)
+        write_run(run_dir, run, secrets)  # the status first, in case a later write fails
         text = write_summary(run_dir, run, rows, secrets)
         if run["mode"] == MODE_FULL:
             update_spot_check(run_dir, run, rows, secrets)
+        write_run(run_dir, run, secrets)  # again, with the summaries' mask counts
     print(text)  # already masked by write_summary
     if not complete:
-        say(f"Stopped: {reason}")
-        if note:
-            say(note)
+        for line in stop_lines or [f"Stopped: {reason}"]:
+            say(line)
         extra = " --split test --file <test file> --out <folder>" if run["split"] == "test" else ""
         say(f"Resume with: uv run python -m eval.run_eval --resume {run['run_id']}{extra}")
     say(f"Run folder: {run_dir}")
     return exit_code
+
+
+def start_segment(run: dict) -> dict:
+    """Audit entry for this start or resume. It keeps the run's original `today` and
+    fingerprint; the commit is diagnostic metadata only (code changes that matter are
+    caught by the fingerprint's code hash)."""
+    segments = run.setdefault("segments", [])
+    segment = {
+        "number": len(segments) + 1,
+        "started_at": _now(),
+        "ended_at": None,
+        "today": run.get("today"),
+        "fingerprint_sha256": run["fingerprint_sha256"],
+        "commit": _git_commit(),
+        "status": "running",
+        "status_reason": None,
+        "lines_written": 0,
+        "usage": None,
+    }
+    segments.append(segment)
+    return segment
+
+
+def end_segment(segment: dict, run: dict, lines_written: int, meter: dict) -> None:
+    segment.update(
+        ended_at=_now(),
+        status=run["status"],
+        status_reason=run["status_reason"],
+        lines_written=lines_written,
+    )
+    if "llm" in meter:  # full mode: what this segment used, superseded lines included
+        segment["usage"] = {
+            **meter["llm"].totals,
+            "pacing_wait_s": round(meter["pacer"].wait_s, 2),
+        }
 
 
 def main(
@@ -1101,6 +1278,7 @@ def main(
     backends = backends or Backends()
     if retriever_factory is not None:
         backends = replace(backends, retriever=retriever_factory)
+    MASKS.start()  # a resume continues the run's own counts (run_or_resume)
 
     try:
         if args.summarize:
@@ -1147,6 +1325,14 @@ def open_full_mode(settings: Settings, args: argparse.Namespace, backends: Backe
     )
 
 
+def _valid_date(value: object) -> bool:
+    try:
+        date.fromisoformat(str(value))
+    except ValueError:
+        return False
+    return value is not None
+
+
 def _close(llm: object) -> None:
     close = getattr(llm, "close", None)
     if close is not None:
@@ -1185,6 +1371,12 @@ def run_or_resume(args: argparse.Namespace, path: Path, out_root: Path, backends
         changed = fingerprint_diff(run["fingerprint"], current)
         if changed:
             raise RunError("cannot resume, changed since the run started: " + ", ".join(changed))
+        if run["mode"] == MODE_FULL and not _valid_date(run.get("today")):
+            raise RunError(
+                "run.json has no valid `today`; a resume would change the date the answers "
+                "use, so it was not resumed"
+            )
+        MASKS.start(run.get("redaction"))
         full = open_full_mode(settings, args, backends) if run["mode"] == MODE_FULL else None
         try:
             rows, lines, partial = load_results(run_dir / RESULTS_FILE)
@@ -1240,9 +1432,10 @@ def run_or_resume(args: argparse.Namespace, path: Path, out_root: Path, backends
             "repairs": [],
         }
         if full is not None:
-            run["today"] = date.today().isoformat()  # kept for the whole run, also on resume
+            # Read from the clock once, here; every later segment reuses this value.
+            run["today"] = backends.today().isoformat()
             run["pacing"] = {**full.limits.as_dict(), "stop_after_errors": full.stop_after_errors}
-        write_json(run_dir / RUN_FILE, run, secrets)
+        write_run(run_dir, run, secrets)
         if args.split == "test":
             log_test_run("start", run)
         return execute(run_dir, run, records, settings, backends.retriever, full)

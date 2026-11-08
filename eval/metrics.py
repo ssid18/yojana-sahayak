@@ -209,38 +209,29 @@ def answer_block(rows: list[dict]) -> dict:
     }
 
 
-def abstention_metrics(rows: list[dict]) -> dict:
-    """§4: positive class = `abstain` records; population = ready, non-error records
-    excluding follow_up. Records answered with no factual sentence wait for the judge
-    and are listed, not counted."""
-    population = [
-        r
-        for r in rows
-        if r["record_status"] == "ready"
-        and r["status"] != "error"
-        and r["expected_behaviour"] != "follow_up"
-    ]
-    decided = [r for r in population if _classification(r) in ("abstention", "non_abstention")]
+PROVISIONAL_LABEL = (
+    "provisional (code-only): status counts, code labels and abstention precision/recall; "
+    "no pass rates. Behaviour pass, answer accuracy and citation precision are pending the "
+    "judge (step 5d)."
+)
+# Pipeline abstentions the model did not choose (abstain=true is the model's own choice).
+FORCED_SOURCES = ("no_factual", "integrity", "unparseable", "not_indexed", "no_chunks")
 
-    def ids(positive: bool, abstained: bool) -> list[str]:
+
+def _forced(row: dict) -> bool:
+    return row["status"] == "abstained" and row["answer"]["abstain_source"] != "model"
+
+
+def _confusion(decided: list[dict], abstained: Callable[[dict], bool]) -> dict:
+    def ids(positive: bool, predicted: bool) -> list[str]:
         return [
             r["id"]
             for r in decided
-            if (r["expected_behaviour"] == "abstain") == positive
-            and (_classification(r) == "abstention") == abstained
+            if (r["expected_behaviour"] == "abstain") == positive and abstained(r) == predicted
         ]
 
     tp, fp, fn, tn = ids(True, True), ids(False, True), ids(True, False), ids(False, False)
-    by_behaviour = {}
-    for behaviour in sorted({r["expected_behaviour"] for r in population}):
-        group = [r for r in population if r["expected_behaviour"] == behaviour]
-        by_behaviour[behaviour] = {
-            "n": len(group),
-            "abstained": sum(1 for r in group if _classification(r) == "abstention"),
-            "pending_judge": sum(1 for r in group if _classification(r) == "needs_judge"),
-        }
     return {
-        "population": len(population),
         "decided": len(decided),
         "tp": len(tp),
         "fp": len(fp),
@@ -250,8 +241,51 @@ def abstention_metrics(rows: list[dict]) -> dict:
         "recall": _rate(len(tp), len(tp) + len(fn)),
         "answered_on_abstain": fn,
         "abstained_on_answerable": fp,
+    }
+
+
+def abstention_metrics(rows: list[dict]) -> dict:
+    """§4: positive class = `abstain` records; population = ready, non-error records
+    excluding follow_up. Records answered with no factual sentence wait for the judge
+    and are listed, not counted.
+
+    Main view: every pipeline abstention counts as an abstention. Sensitivity view
+    (`model_chosen_only`): only abstentions the model chose (abstain=true) count; records
+    the pipeline forced to abstain (FORCED_SOURCES) are left out of that view and listed
+    by source in `forced_abstentions`."""
+    population = [
+        r
+        for r in rows
+        if r["record_status"] == "ready"
+        and r["status"] != "error"
+        and r["expected_behaviour"] != "follow_up"
+    ]
+    decided = [r for r in population if _classification(r) in ("abstention", "non_abstention")]
+    by_behaviour = {}
+    for behaviour in sorted({r["expected_behaviour"] for r in population}):
+        group = [r for r in population if r["expected_behaviour"] == behaviour]
+        by_behaviour[behaviour] = {
+            "n": len(group),
+            "abstained": sum(1 for r in group if _classification(r) == "abstention"),
+            "pending_judge": sum(1 for r in group if _classification(r) == "needs_judge"),
+        }
+    forced = {
+        source: [
+            r["id"] for r in population if _forced(r) and r["answer"]["abstain_source"] == source
+        ]
+        for source in FORCED_SOURCES
+    }
+    model_decided = [r for r in decided if not _forced(r)]
+    return {
+        "population": len(population),
+        **_confusion(decided, lambda r: _classification(r) == "abstention"),
         "pending_judge": [r["id"] for r in population if _classification(r) == "needs_judge"],
         "by_behaviour": by_behaviour,
+        "model_chosen_only": {
+            "population": len([r for r in population if not _forced(r)]),
+            **_confusion(model_decided, lambda r: r["status"] == "abstained"),
+        },
+        "forced_abstentions": forced,
     }
 
 
@@ -275,9 +309,23 @@ def _stats(values: list[int]) -> dict:
     return {"total": sum(values), "mean": _mean(values), "p95": percentile(values, 95)}
 
 
-def operational(rows: list[dict]) -> dict:
+def near_cap(rows: list[dict], max_completion_tokens: int | None) -> dict:
+    """Records with an attempt whose completion used >= 80% of the output limit."""
+    if not max_completion_tokens:
+        return {"threshold_tokens": None, "records": 0, "ids": []}
+    threshold = math.ceil(0.8 * max_completion_tokens)
+    ids = [
+        r["id"]
+        for r in rows
+        if any(a["completion_tokens"] >= threshold for a in r["answer"]["attempts"])
+    ]
+    return {"threshold_tokens": threshold, "records": len(ids), "ids": ids}
+
+
+def operational(rows: list[dict], max_completion_tokens: int | None = None) -> dict:
     """Latency is retrieval + LLM time for records that called the LLM (not errors): it
-    leaves out pacing waits and 429 back-off, which are reported separately."""
+    leaves out pacing waits and 429 back-off, which are reported separately. HTTP 429s
+    and transport retries are the provider's own counts per call, failed calls included."""
     integrity = [r["provisional"]["integrity"] for r in rows]
     llm_rows = [r for r in rows if r["provisional"]["integrity"]["llm_called"]]
     latency = [
@@ -285,7 +333,8 @@ def operational(rows: list[dict]) -> dict:
         for r in llm_rows
         if r["status"] != "error"
     ]
-    measured = [c for r in rows for c in r["pacing"]["calls"] if c["prompt_tokens"] is not None]
+    calls = [c for r in rows for c in r["pacing"]["calls"]]
+    measured = [c for c in calls if c["prompt_tokens"] is not None]
     attempts = sum(i["attempts"] for i in integrity)
     length = sum(i["length_finishes"] for i in integrity)
     length_records = sum(1 for i in integrity if i["length_finishes"])
@@ -305,8 +354,8 @@ def operational(rows: list[dict]) -> dict:
         "requests": sum(r["pacing"]["requests"] for r in rows),
         "llm_calls": attempts,
         "answer_retries": sum(1 for i in integrity if i["retried"]),
-        "transport_retries": sum(i["transport_retries"] for i in integrity),
-        "http_429": sum(i["http_429"] for i in integrity),
+        "transport_retries": sum(c.get("transport_retries") or 0 for c in calls),
+        "http_429": sum((c.get("http_statuses") or []).count("429") for c in calls),
         "unparseable_attempts": sum(i["unparseable_attempts"] for i in integrity),
         "dropped": {
             "sentences": sum(i["dropped"] for i in integrity),
@@ -337,13 +386,14 @@ def operational(rows: list[dict]) -> dict:
             "mean_estimated": _mean([c["estimated_prompt_tokens"] for c in measured]),
             "mean_actual": _mean([c["prompt_tokens"] for c in measured]),
         },
+        "near_cap": near_cap(rows, max_completion_tokens),
     }
 
 
-def summarize_answers(rows: list[dict]) -> dict:
+def summarize_answers(rows: list[dict], max_completion_tokens: int | None = None) -> dict:
     """Full-mode answer summary from per-record rows: ready records overall and by
     behaviour, scheme and language; drafts separately; then abstention, follow_up,
-    the judge's pending work and operational metrics."""
+    the judge's pending work and operational metrics. Labelled provisional throughout."""
     ready = [r for r in rows if r["record_status"] == "ready"]
     blocking: dict[str, list[str]] = {}
     for row in ready:
@@ -351,6 +401,7 @@ def summarize_answers(rows: list[dict]) -> dict:
             blocking.setdefault(code, []).append(row["id"])
     criteria = Counter(c for r in rows for c in r["provisional"]["judge_required"])
     return {
+        "label": PROVISIONAL_LABEL,
         "overall": answer_block(ready),
         "by_behaviour": _groups(ready, lambda r: [r["expected_behaviour"]], answer_block),
         "by_scheme": _groups(ready, lambda r: r["expected_schemes"] or ["(none)"], answer_block),
@@ -367,5 +418,5 @@ def summarize_answers(rows: list[dict]) -> dict:
             "records": sum(1 for r in rows if r["provisional"]["judge_required"]),
             "criteria": dict(sorted(criteria.items())),
         },
-        "operational": operational(rows),
+        "operational": operational(rows, max_completion_tokens),
     }

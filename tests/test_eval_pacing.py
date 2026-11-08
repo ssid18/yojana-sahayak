@@ -128,30 +128,59 @@ def test_parse_count() -> None:
 # ---------------------------------------------------------------- provider errors
 
 
-def test_a_429_keeps_its_diagnostics_and_loses_every_identifier() -> None:
-    info = sanitize_provider_error(GROQ_429, max_retries=3)
+def observed(*statuses: str, retry_after: str = "unavailable") -> list[dict]:
+    """Allow-listed header records, one per HTTP attempt, as GroqProvider keeps them."""
+    return [{"status": s, "retry_after": retry_after} for s in statuses]
+
+
+def test_a_daily_429_keeps_its_diagnostics_and_loses_every_identifier() -> None:
+    info = sanitize_provider_error(
+        GROQ_429, max_retries=3, attempts=1, observed=observed("429", retry_after="400")
+    )
     assert info == {
         "category": "rate_limited",
         "http_status": 429,
-        "attempts": 4,  # the provider retries a 429 three times before raising
-        "retries": 3,
-        "persistent_429": True,
+        "attempts": 1,  # counted by the provider: a daily limit is not retried
+        "retries": 0,
+        "http_statuses": ["429"],
+        "daily_limit": True,
+        "persistent_429": False,
         "rate_limit": {
             "limit": "tokens_per_day",
             "limit_value": 200000,
             "used": 199500,
             "requested": 4500,
             "retry_in_s": 123.5,
+            "retry_after_s": 400.0,
         },
+        "daily_limit_basis": "tokens_per_day",
     }
     text = describe_error(info)
     assert text == (
         "HTTP 429 rate limited (tokens per day: limit 200000, used 199500, requested 4500; "
-        "retry in 123.5 s), 4 attempt(s)"
+        "retry in 123.5 s), 1 attempt(s)"
     )
     kept = json.dumps(info) + text
     assert not any(s in kept for s in SENSITIVE)
     assert "organization" not in kept and "on_demand" not in kept  # no message text at all
+
+
+def test_a_per_minute_429_is_persistent_and_counted() -> None:
+    message = (
+        "Groq HTTP 429: limit on tokens per minute (TPM): Limit 8000, Used 7900, Requested 4100."
+    )
+    info = sanitize_provider_error(
+        message, max_retries=3, attempts=4, observed=observed("429", "429", "429", "429")
+    )
+    assert (info["daily_limit"], info["persistent_429"], info["attempts"]) == (False, True, 4)
+    assert info["http_statuses"] == ["429"] * 4 and info["daily_limit_basis"] is None
+    long_wait = sanitize_provider_error(
+        "Groq HTTP 429: slow down",
+        max_retries=3,
+        attempts=1,
+        observed=observed("429", retry_after="300"),
+    )
+    assert long_wait["daily_limit_basis"] == "retry_after_over_120s"
 
 
 @pytest.mark.parametrize(
@@ -180,19 +209,63 @@ def test_a_429_keeps_its_diagnostics_and_loses_every_identifier() -> None:
 def test_every_provider_error_becomes_allow_listed_fields(
     message: str, category: str, status: int | None, attempts: int, summary: str
 ) -> None:
+    # Uncounted (a provider that does not report attempts): the policy's maximum, named so.
     info = sanitize_provider_error(message, max_retries=3)
-    assert (info["category"], info["http_status"], info["attempts"]) == (category, status, attempts)
-    assert info["retries"] == attempts - 1 and info["persistent_429"] is (status == 429)
+    assert (info["category"], info["http_status"]) == (category, status)
+    assert info["max_attempts_policy"] == attempts and "attempts" not in info
+    assert info["persistent_429"] is (status == 429)
     text = describe_error(info)
-    assert text.startswith(summary) and text.endswith(f"{attempts} attempt(s)")
+    assert text.startswith(summary)
+    assert text.endswith(f"up to {attempts} attempt(s) by retry policy")
     assert not any(s in json.dumps(info) + text for s in SENSITIVE)
     if category == "network_error":
         assert info["exception"] == "ConnectTimeout" and "(ConnectTimeout)" in text
     if status == 429:  # no details given: none invented
         assert info["rate_limit"] == dict.fromkeys(
-            ("limit", "limit_value", "used", "requested", "retry_in_s")
+            ("limit", "limit_value", "used", "requested", "retry_in_s", "retry_after_s")
         )
         assert "(limit type not stated)" in text
+    # Counted: the provider's own numbers win.
+    counted = sanitize_provider_error(
+        message, max_retries=3, attempts=2, observed=observed("503", "503")
+    )
+    assert (counted["attempts"], counted["retries"]) == (2, 1)
+    assert "max_attempts_policy" not in counted and describe_error(counted).endswith("2 attempt(s)")
+
+
+def provider_response(status: int, message: str = "", retry_after: str | None = None):  # noqa: ANN201
+    import httpx
+
+    headers = {"retry-after": retry_after} if retry_after else {}
+    return httpx.Response(status, json={"error": {"message": message}}, headers=headers)
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "retry_after", "allowed"),
+    [
+        (429, "Rate limit reached on tokens per day (TPD): Limit 200000", "2", False),
+        (429, "Rate limit reached on requests per day (RPD)", None, False),
+        (429, "Rate limit reached on tokens per minute (TPM)", "400", False),  # > 120 s
+        (429, "Rate limit reached on tokens per minute (TPM)", "2", True),
+        (429, "Rate limit reached on tokens per minute (TPM)", "120", True),  # not over 120
+        (503, "busy", "400", True),  # only 429s are judged
+    ],
+)
+def test_retry_hook_refuses_daily_and_long_429s(
+    status: int, message: str, retry_after: str | None, allowed: bool
+) -> None:
+    from eval.pacing import retry_allowed
+
+    assert retry_allowed(provider_response(status, message, retry_after)) is allowed
+
+
+def test_retry_hook_survives_a_body_that_is_not_json() -> None:
+    import httpx
+
+    from eval.pacing import retry_allowed
+
+    assert retry_allowed(httpx.Response(429, text="<html>", headers={"retry-after": "5"}))
+    assert not retry_allowed(httpx.Response(429, text="<html>", headers={"retry-after": "500"}))
 
 
 def test_a_missing_key_is_described_by_the_providers_fixed_message() -> None:
@@ -352,16 +425,28 @@ def test_paced_llm_records_usage_per_record() -> None:
 
 def test_paced_llm_reraises_only_the_sanitized_summary() -> None:
     pacer = pacer_with(Clock())
-    llm = PacedLLM(ScriptedLLM(LLMError(GROQ_429)), pacer, max_retries=3)
+    daily = LLMError(GROQ_429, attempts=1, observed=observed("429", retry_after="400"))
+    llm = PacedLLM(ScriptedLLM(daily), pacer, max_retries=3)
     llm.start_record()
     with pytest.raises(LLMError) as raised:
         llm.complete_json(MESSAGES, {}, "rag_answer")
-    assert str(raised.value) == describe_error(sanitize_provider_error(GROQ_429, max_retries=3))
+    expected = sanitize_provider_error(
+        GROQ_429, max_retries=3, attempts=1, observed=observed("429", retry_after="400")
+    )
+    assert str(raised.value) == describe_error(expected)
     assert raised.value.__cause__ is None and raised.value.__suppress_context__  # no raw context
-    assert llm.rate_limited["persistent_429"] and llm.rate_limited["rate_limit"]["used"] == 199500
+    assert llm.daily_limited == expected and llm.rate_limited is None
     (call,) = llm.usage()["calls"]
-    assert call["error"]["category"] == "rate_limited" and call["requests"] == 4
+    assert (call["attempts"], call["requests"], call["http_statuses"]) == (1, 1, ["429"])
     assert not any(s in json.dumps(llm.usage()) + str(raised.value) for s in SENSITIVE)
+
+    per_minute = LLMError("Groq HTTP 429: (TPM)", attempts=4, observed=observed(*["429"] * 4))
+    limited = PacedLLM(ScriptedLLM(per_minute), pacer, max_retries=3)
+    limited.start_record()
+    with pytest.raises(LLMError):
+        limited.complete_json(MESSAGES, {}, "rag_answer")
+    assert limited.rate_limited["persistent_429"] and limited.daily_limited is None
+    assert limited.totals["http_429"] == 4 and limited.totals["transport_retries"] == 3
 
     other = PacedLLM(ScriptedLLM(LLMError("Groq HTTP 400: bad")), pacer, max_retries=3)
     other.start_record()
@@ -369,7 +454,54 @@ def test_paced_llm_reraises_only_the_sanitized_summary() -> None:
         other.complete_json(MESSAGES, {}, "rag_answer")
     (call,) = other.usage()["calls"]
     assert other.rate_limited is None and call["error"]["category"] == "request_error"
-    assert call["requests"] == 1  # a 400 is not retried by the provider
+    assert call["requests"] == 1 and call["attempts"] is None  # uncounted: policy maximum, 1
+
+
+def test_paced_llm_counts_the_providers_retries_on_success() -> None:
+    pacer = pacer_with(Clock())
+    retried = response(headers(status="429"), headers(), prompt=900, completion=150)
+    retried.transport_retries = 1
+    llm = PacedLLM(ScriptedLLM(retried), pacer, max_retries=3)
+    llm.start_record()
+    llm.complete_json(MESSAGES, {}, "rag_answer")
+    (call,) = llm.usage()["calls"]
+    assert (call["attempts"], call["transport_retries"], call["requests"]) == (2, 1, 2)
+    assert call["http_statuses"] == ["429", "200"] and call["completion_tokens"] == 150
+    assert llm.totals == {
+        "calls": 1,
+        "requests": 2,
+        "prompt_tokens": 900,
+        "completion_tokens": 150,
+        "http_429": 1,
+        "transport_retries": 1,
+    }
+
+
+def test_captured_model_output_is_kept_aside_and_changes_nothing_returned() -> None:
+    from eval.pacing import model_output
+
+    content = json.dumps(
+        {
+            "sentences": [
+                {"text": "Aadhaar seeding is required.", "is_factual": False, "citations": []}
+            ],
+            "abstain": False,
+            "abstain_reason": None,
+        }
+    )
+    reply = LLMResponse(content=content, model="fake-llm", latency_s=0.1)
+    plain = PacedLLM(ScriptedLLM(reply), pacer_with(Clock()), max_retries=3)
+    capturing = PacedLLM(
+        ScriptedLLM(reply), pacer_with(Clock()), max_retries=3, capture_outputs=True
+    )
+    for llm in (plain, capturing):
+        llm.start_record()
+        assert llm.complete_json(MESSAGES, {}, "rag_answer") == reply  # returned unchanged
+        assert "discarded_model_output" not in json.dumps(llm.usage())
+    assert plain.outputs() == [None]
+    assert capturing.outputs() == [model_output(content)]
+    assert capturing.outputs()[0]["sentences"][0]["is_factual"] is False
+    assert model_output("not json") == {"parsed": False}  # no raw text kept
 
 
 def test_after_a_provider_error_the_own_window_governs() -> None:

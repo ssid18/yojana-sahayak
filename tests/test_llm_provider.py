@@ -86,6 +86,66 @@ def test_api_key_never_appears_in_errors() -> None:
     assert FAKE_KEY not in str(exc.value) and "ConnectError" in str(exc.value)
 
 
+def test_errors_carry_the_attempts_actually_made() -> None:
+    p, slept = provider(lambda r: httpx.Response(429, headers={"retry-after": "1"}))
+    with pytest.raises(LLMError) as exc:
+        call(p)
+    assert exc.value.attempts == 4 and len(slept) == 3  # 1 + 3 retries
+    assert [o["status"] for o in exc.value.observed] == ["429"] * 4
+
+    p, slept = provider(lambda r: httpx.Response(400, json={"error": {"message": "bad"}}))
+    with pytest.raises(LLMError) as exc:
+        call(p)
+    assert exc.value.attempts == 1 and slept == []  # a 400 is not retried
+
+    def boom(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
+    p, _ = provider(boom, llm_max_retries=2)
+    with pytest.raises(LLMError) as exc:
+        call(p)
+    assert exc.value.attempts == 3
+    assert [o["status"] for o in exc.value.observed] == ["no_response"] * 3
+
+
+def test_a_429_that_succeeds_later_reports_its_real_retries() -> None:
+    responses = [
+        httpx.Response(429, headers={"retry-after": "2"}),
+        httpx.Response(200, json=OK_BODY),
+    ]
+    p, slept = provider(lambda r: responses.pop(0))
+    resp = call(p)
+    assert resp.transport_retries == 1 and slept == [2.0]
+    assert [rl["status"] for rl in resp.rate_limits] == ["429", "200"]
+
+
+def test_should_retry_hook_stops_retrying_without_sleeping() -> None:
+    settings = Settings(_env_file=None, groq_api_key=FAKE_KEY)
+    seen: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(1)
+        return httpx.Response(429, headers={"retry-after": "600"})
+
+    slept: list[float] = []
+    p = GroqProvider(
+        settings,
+        transport=httpx.MockTransport(handler),
+        sleep=slept.append,
+        should_retry=lambda response: response.status_code != 429,
+    )
+    with pytest.raises(LLMError, match="Groq HTTP 429") as exc:
+        call(p)
+    assert len(seen) == 1 and slept == [] and exc.value.attempts == 1
+
+
+def test_without_a_hook_retries_are_unchanged() -> None:
+    p, slept = provider(lambda r: httpx.Response(429, headers={"retry-after": "600"}))
+    with pytest.raises(LLMError):
+        call(p)
+    assert slept == [60.0, 60.0, 60.0]  # retry-after capped at 60 s, as before
+
+
 def test_missing_key_is_a_clear_error() -> None:
     with pytest.raises(LLMError, match="GROQ_API_KEY is not set"):
         GroqProvider(Settings(_env_file=None, groq_api_key=None))

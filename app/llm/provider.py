@@ -11,6 +11,10 @@
   every response and logged as `groq_rate_limit`; a missing header is recorded as
   "unavailable". Only these allow-listed headers are read: never credentials, the
   Authorization header, request bodies or any other header.
+- Optional `should_retry(response)`: consulted before retrying a 429 / 5xx; returning
+  False raises at once, without sleeping. Not set (the default) = always retry, as before.
+- An `LLMError` raised after HTTP attempts carries the counted `attempts` and the
+  allow-listed headers observed on each one (`observed`), for callers that report them.
 """
 
 import time
@@ -49,7 +53,17 @@ def rate_limit_info(headers: httpx.Headers | None) -> dict[str, str]:
 
 
 class LLMError(RuntimeError):
-    """The provider could not produce a response (not an answer-quality problem)."""
+    """The provider could not produce a response (not an answer-quality problem).
+
+    `attempts` / `observed`: HTTP attempts actually made and the allow-listed headers seen
+    on each (None / [] when the error came before any request, e.g. a missing key)."""
+
+    def __init__(
+        self, message: str, *, attempts: int | None = None, observed: list | None = None
+    ) -> None:
+        super().__init__(message)
+        self.attempts = attempts
+        self.observed: list[dict[str, str]] = list(observed or [])
 
 
 class LLMResponse(BaseModel):
@@ -76,6 +90,7 @@ class GroqProvider:
         settings: Settings,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        should_retry: Callable[[httpx.Response], bool] | None = None,
     ) -> None:
         if settings.groq_api_key is None or not settings.groq_api_key.get_secret_value():
             raise LLMError("GROQ_API_KEY is not set")
@@ -83,6 +98,7 @@ class GroqProvider:
         self.model = settings.groq_model
         self._s = settings
         self._sleep = sleep
+        self._should_retry = should_retry
         self._http = httpx.Client(timeout=settings.llm_timeout_s, transport=transport)
 
     def _clean(self, text: str) -> str:
@@ -112,18 +128,30 @@ class GroqProvider:
             except httpx.HTTPError as exc:
                 observed.append(self._observe(None, retries))
                 if retries >= self._s.llm_max_retries:
-                    raise LLMError(f"Groq request failed: {type(exc).__name__}") from None
+                    raise LLMError(
+                        f"Groq request failed: {type(exc).__name__}",
+                        attempts=retries + 1,
+                        observed=observed,
+                    ) from None
                 retries += 1
                 self._sleep(min(2**retries, 30))
                 continue
             latency = time.perf_counter() - started
             observed.append(self._observe(resp, retries))
-            if resp.status_code in RETRY_STATUS and retries < self._s.llm_max_retries:
+            if (
+                resp.status_code in RETRY_STATUS
+                and retries < self._s.llm_max_retries
+                and (self._should_retry is None or self._should_retry(resp))
+            ):
                 retries += 1
                 self._sleep(self._retry_after(resp, retries))
                 continue
             if resp.status_code != 200:
-                raise LLMError(self._clean(f"Groq HTTP {resp.status_code}: {self._error(resp)}"))
+                raise LLMError(
+                    self._clean(f"Groq HTTP {resp.status_code}: {self._error(resp)}"),
+                    attempts=retries + 1,
+                    observed=observed,
+                )
             data = resp.json()
             choice = data["choices"][0]
             usage = data.get("usage") or {}

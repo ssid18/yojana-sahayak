@@ -358,7 +358,12 @@ def test_operational_latency_leaves_out_waits_errors_and_records_without_the_llm
             },
             pacing={
                 "calls": [
-                    {"estimated_prompt_tokens": 160, "prompt_tokens": 150},
+                    {
+                        "estimated_prompt_tokens": 160,
+                        "prompt_tokens": 150,
+                        "http_statuses": ["429", "200"],  # a 429, then success
+                        "transport_retries": 1,
+                    },
                     {"estimated_prompt_tokens": 160, "prompt_tokens": 150},
                 ],
                 "requests": 3,
@@ -371,7 +376,14 @@ def test_operational_latency_leaves_out_waits_errors_and_records_without_the_llm
             "d4",
             status="error",
             pacing={
-                "calls": [{"estimated_prompt_tokens": 100, "prompt_tokens": None}],
+                "calls": [
+                    {
+                        "estimated_prompt_tokens": 100,
+                        "prompt_tokens": None,
+                        "http_statuses": ["429", "429", "429", "429"],  # the call that failed
+                        "transport_retries": 3,
+                    }
+                ],
                 "requests": 4,
                 "wait_s": 0.0,
             },
@@ -385,8 +397,9 @@ def test_operational_latency_leaves_out_waits_errors_and_records_without_the_llm
     assert op["records"] == 4 and op["llm_records"] == 3
     assert op["latency_ms"] == {"n": 2, "p50": 800.0, "p95": 2000.0}  # d1 and d2 only
     assert op["wall_s"] == 41.8 and op["pacing_wait_s"] == 30.0 and op["requests"] == 8
-    assert (op["llm_calls"], op["answer_retries"], op["transport_retries"]) == (4, 1, 1)
-    assert op["http_429"] == 1 and op["dropped"] == {"sentences": 1, "by_rule": {"R3": 1}}
+    # provider-counted, failed calls included: 1 + 4 HTTP 429s, 1 + 3 transport retries
+    assert (op["llm_calls"], op["answer_retries"], op["transport_retries"]) == (4, 1, 4)
+    assert op["http_429"] == 5 and op["dropped"] == {"sentences": 1, "by_rule": {"R3": 1}}
     assert op["w1_warnings"] == {"total": 2, "records": 1}
     assert op["labels"] == {"added": 1, "rejected": 0}
     assert op["finish_length"] == {
@@ -403,3 +416,57 @@ def test_operational_latency_leaves_out_waits_errors_and_records_without_the_llm
         "mean_estimated": pytest.approx(440 / 3),
         "mean_actual": pytest.approx(400 / 3),
     }
+    assert op["near_cap"] == {"threshold_tokens": None, "records": 0, "ids": []}  # no limit given
+
+
+def with_attempts(row: dict, *completion_tokens: int) -> dict:
+    row["answer"]["attempts"] = [{"completion_tokens": n} for n in completion_tokens]
+    return row
+
+
+def test_near_cap_counts_records_at_80_percent_of_the_output_limit() -> None:
+    rows = [
+        with_attempts(arow("d1"), 1638),  # 79.98% of 2,048: below
+        with_attempts(arow("d2"), 1639),  # the first token count at or above 80%
+        with_attempts(arow("d3"), 1900, 2048),  # two attempts, counted once
+        with_attempts(arow("d4", "abstain", "abstained", source="not_indexed")),  # no LLM call
+    ]
+    from eval.metrics import near_cap
+
+    assert near_cap(rows, 2048) == {"threshold_tokens": 1639, "records": 2, "ids": ["d2", "d3"]}
+    assert operational(rows, 2048)["near_cap"]["ids"] == ["d2", "d3"]
+
+
+def test_sensitivity_view_counts_only_abstentions_the_model_chose() -> None:
+    rows = [
+        arow("a1", "abstain", "abstained", source="model"),  # model chose: true positive
+        arow("a2", "abstain", "abstained", source="no_factual"),  # forced
+        arow("a3", "abstain", "abstained", source="not_indexed"),  # forced, no LLM
+        arow("a4", "abstain", "answered", blocking=["answered_on_abstain_record"]),
+        arow("r1", "answer", "abstained", source="unparseable"),  # forced
+        arow("r2", "answer", "abstained", source="model"),  # model chose: false positive
+        arow("r3", "answer", "answered"),
+        arow("r4", "answer", "abstained", source="integrity"),  # forced
+    ]
+    m = abstention_metrics(rows)
+    # Main view: every pipeline abstention counts.
+    assert (m["tp"], m["fp"], m["fn"], m["tn"]) == (3, 3, 1, 1)
+    # Sensitivity view: forced abstentions are left out and listed by source.
+    model = m["model_chosen_only"]
+    assert (model["population"], model["decided"]) == (4, 4)
+    assert (model["tp"], model["fp"], model["fn"], model["tn"]) == (1, 1, 1, 1)
+    assert model["precision"] == 0.5 and model["recall"] == 0.5
+    assert m["forced_abstentions"] == {
+        "no_factual": ["a2"],
+        "integrity": ["r4"],
+        "unparseable": ["r1"],
+        "not_indexed": ["a3"],
+        "no_chunks": [],
+    }
+
+
+def test_answer_summary_carries_the_provisional_label() -> None:
+    s = summarize_answers([arow("d1")])
+    assert next(iter(s)) == "label" and s["label"].startswith("provisional (code-only)")
+    assert "pending the judge (step 5d)" in s["label"]
+    assert "pass_rate" not in str(s)

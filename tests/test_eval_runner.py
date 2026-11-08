@@ -493,6 +493,129 @@ def test_fingerprint_diff_names_nested_keys() -> None:
     assert runner.fingerprint_diff(old, new) == ["b.c", "e", "f"]
 
 
+# ---------------------------------------------------------------- line endings in the fingerprint
+
+FICTIONAL_SOURCES = {
+    "app/main.py": "def main() -> None:\n    return None\n",
+    "app/prompts/answer_v9.md": "# Prompt\n\nAnswer only from the passages.\n",
+    "eval/runner.py": "X = 1\nY = 2\n",
+    "eval/SCORING.md": "Rules\n- one\n- two\n",
+    "ingestion/chunk/split.py": "def split(t: str) -> list[str]:\n    return t.split()\n",
+    "ingestion/README.md": "Ingestion\n",
+}
+
+
+def to_crlf(path: Path) -> None:
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+
+
+@pytest.fixture
+def code_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The fingerprint pointed at a fictional repository root (the real files are never
+    touched)."""
+    root = tmp_path / "repo"
+    monkeypatch.setattr(runner, "PROJECT_ROOT", root)
+    monkeypatch.setattr(runner, "REPORTS_DIR", root / "eval" / "reports")
+    return root
+
+
+def fictional_sources(root: Path) -> list[Path]:
+    """Files in every code directory, with both suffixes, some nested."""
+    paths = []
+    for rel, text in FICTIONAL_SOURCES.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode())
+        paths.append(path)
+    return paths
+
+
+def test_the_same_source_with_crlf_or_lf_line_endings_has_the_same_code_hash(
+    code_root: Path,
+) -> None:
+    paths = fictional_sources(code_root)
+    lf = runner.code_fingerprint()
+    for path in paths:  # each included file on its own
+        to_crlf(path)
+        assert b"\r\n" in path.read_bytes()
+        assert runner.code_fingerprint() == lf, path
+        path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+    for path in paths:  # and every file at once
+        to_crlf(path)
+    assert runner.code_fingerprint() == lf
+
+
+def test_a_real_source_change_still_changes_the_code_hash(code_root: Path) -> None:
+    paths = fictional_sources(code_root)
+    lf = runner.code_fingerprint()
+    for path in paths:
+        saved = path.read_bytes()
+        for changed in (
+            saved + b"Z = 3\n",  # an added line
+            saved.replace(b"\n", b"\n\n", 1),  # an added blank line
+            saved.replace(b"\n", b" \n", 1),  # trailing whitespace
+            saved.replace(b"\n", b"\r", 1),  # a lone CR is content, not a line ending
+            saved.replace(b"\n", b"\r\n") + b"#",  # CRLF plus a real change
+        ):
+            path.write_bytes(changed)
+            assert runner.code_fingerprint() != lf, (path, changed)
+        path.write_bytes(saved)
+    assert runner.code_fingerprint() == lf
+    (code_root / "eval" / "new_module.py").write_bytes(b"")
+    assert runner.code_fingerprint() != lf
+
+
+def test_every_source_file_in_the_real_fingerprint_is_normalized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CRLF copy of every .py/.md file under the code directories hashes like the
+    working tree (the copy is filtered by the fingerprint itself, so the run folders under
+    eval/reports stay out exactly as they do for a real run)."""
+    real = runner.code_fingerprint()
+    root = tmp_path / "copy"
+    converted = set()
+    for top in runner.CODE_DIRS:
+        for path in sorted((PROJECT_ROOT / top).rglob("*")):
+            if path.is_file() and path.suffix in runner.CODE_SUFFIXES:
+                rel = path.relative_to(PROJECT_ROOT)
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                data = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+                target.write_bytes(data)
+                if b"\r\n" in data:  # empty files (package markers) have no line endings
+                    converted.add(rel.as_posix())
+    assert {  # every code directory and both suffixes really went through as CRLF
+        "app/llm/provider.py",
+        "app/rag/answer.py",
+        "app/prompts/answer_v2.md",
+        "eval/run_eval.py",
+        "eval/SCORING.md",
+        "ingestion/chunk.py",
+    } <= converted
+    monkeypatch.setattr(runner, "PROJECT_ROOT", root)
+    monkeypatch.setattr(runner, "REPORTS_DIR", root / "eval" / "reports")
+    assert runner.code_fingerprint() == real
+
+
+def test_the_prompt_hash_ignores_crlf_line_endings_but_not_real_changes(
+    env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.rag.answer as answer
+
+    settings = env["settings"]
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    prompt = prompts / f"{settings.llm_prompt_version}.md"
+    prompt.write_bytes(FICTIONAL_SOURCES["app/prompts/answer_v9.md"].encode())
+    monkeypatch.setattr(answer, "PROMPT_DIR", prompts)
+    lf = runner.llm_fingerprint(settings)["prompt_sha256"]
+    assert lf == hashlib.sha256(prompt.read_bytes()).hexdigest()  # LF files hash as before
+    to_crlf(prompt)
+    assert runner.llm_fingerprint(settings)["prompt_sha256"] == lf
+    prompt.write_bytes(b"# Prompt\r\n\r\nAnswer from the passages.\r\n")
+    assert runner.llm_fingerprint(settings)["prompt_sha256"] != lf
+
+
 # ---------------------------------------------------------------- test-split isolation
 
 
@@ -628,14 +751,16 @@ def asked(messages: list[dict]) -> str:
 
 class AnswerLLM:
     """Answers from the first passage it is given, and abstains on the abstain record
-    (d005). `script` maps a question to outputs used first (an Exception is raised)."""
+    (d005). `script` maps a question to outputs used first: an Exception is raised, a
+    string is returned as the model's content."""
 
     model = "fake-llm"
 
-    def __init__(self, script=None, headers=None, on_call=None) -> None:  # noqa: ANN001
+    def __init__(self, script=None, headers=None, on_call=None, text=None) -> None:  # noqa: ANN001
         self.script = {q: list(v) for q, v in (script or {}).items()}
         self.headers = headers or rate_headers()
         self.on_call = on_call
+        self.text = text or "Members get a blue card."
         self.messages: list[list[dict]] = []
         self.closed = False
 
@@ -645,15 +770,16 @@ class AnswerLLM:
         if self.on_call:
             self.on_call(question)
         queued = self.script.get(question)
-        if queued:
-            out = queued.pop(0)
-            if isinstance(out, Exception):
-                raise out
-        if question == RECORDS[4]["question"]:
+        out = queued.pop(0) if queued else None
+        if isinstance(out, Exception):
+            raise out
+        if isinstance(out, str):
+            content = out
+        elif question == RECORDS[4]["question"]:
             content = answer_json(abstain=True, reason="not in the passages")
         else:
             first = re.search(r"\[chunk_id: (\S+)\]", messages[1]["content"]).group(1)
-            content = answer_json(("Members get a blue card.", True, [first]))
+            content = answer_json((self.text, True, [first]))
         return LLMResponse(
             content=content,
             model=self.model,
@@ -676,7 +802,9 @@ def fake_lookup(_retriever: object, _settings: object):  # noqa: ANN201
     return lambda ids: {i: payload(i, SCHEME[i[0]]) for i in ids if i[:1] in SCHEME}
 
 
-def backends(fake: FakeRetriever, llm: AnswerLLM, clock: Clock | None = None) -> runner.Backends:
+def backends(
+    fake: FakeRetriever, llm: AnswerLLM, clock: Clock | None = None, today: date | None = None
+) -> runner.Backends:
     clock = clock or Clock()
     return runner.Backends(
         retriever=factory(fake),
@@ -685,17 +813,27 @@ def backends(fake: FakeRetriever, llm: AnswerLLM, clock: Clock | None = None) ->
         clock=clock,
         sleep=clock.sleep,
         logging=lambda _settings: None,  # global logging is set up only where a test needs it
+        today=(lambda: today) if today else date.today,
     )
 
 
-def start_full(env: dict, fake: FakeRetriever, llm: AnswerLLM, *extra: str, clock=None) -> int:  # noqa: ANN001
+def start_full(
+    env: dict,
+    fake: FakeRetriever,
+    llm: AnswerLLM,
+    *extra: str,
+    clock=None,
+    today=None,  # noqa: ANN001
+) -> int:
     argv = ["--file", str(env["dev"]), "--out", str(env["out"]), *extra]
-    return runner.main(argv, backends=backends(fake, llm, clock))
+    return runner.main(argv, backends=backends(fake, llm, clock, today))
 
 
-def resume_full(env: dict, run_dir: Path, fake: FakeRetriever, llm: AnswerLLM) -> int:
+def resume_full(
+    env: dict, run_dir: Path, fake: FakeRetriever, llm: AnswerLLM, today: date | None = None
+) -> int:
     argv = ["--resume", run_dir.name, "--file", str(env["dev"]), "--out", str(env["out"])]
-    return runner.main(argv, backends=backends(fake, llm))
+    return runner.main(argv, backends=backends(fake, llm, today=today))
 
 
 def set_notice(settings, doc_id: str, text: str) -> None:  # noqa: ANN001
@@ -903,10 +1041,11 @@ def test_a_persistent_429_stops_the_run_and_resume_continues(env: dict) -> None:
     assert run["status"] == "partial"
     assert run["status_reason"] == (  # sanitized diagnostics, not the provider's text
         "persistent HTTP 429 rate limited (tokens per minute: limit 8000, used 7900, "
-        "requested 4100; retry in 30 s), 4 attempt(s)"
-    )
+        "requested 4100; retry in 30 s), up to 4 attempt(s) by retry policy"
+    )  # this fake provider does not count attempts, so the field says it is the policy's
     assert [(r["id"], r["status"]) for r in rows] == [("d001", "answered"), ("d002", "error")]
-    assert rows[1]["error"]["persistent_429"] and rows[1]["error"]["retries"] == 3
+    assert rows[1]["error"]["persistent_429"] and rows[1]["error"]["max_attempts_policy"] == 4
+    assert "attempts" not in rows[1]["error"] and run["provider_try_again_at"] is None
     assert rows[1]["pacing"]["calls"][0]["error"] == rows[1]["error"]
     assert rows[1]["answer"]["error"] == run["status_reason"].removeprefix("persistent ")
     assert summary["records"]["missing"] == IDS[2:]
@@ -1086,30 +1225,165 @@ OTHER_KEY = "gsk_FictionalOtherKey1234567890abcdefXYZ"
 SENSITIVE = (GROQ_KEY, ORG, PROJECT, ACCOUNT, OTHER_KEY)
 DIAGNOSTICS = (
     "HTTP 429 rate limited (tokens per day: limit 200000, used 199500, requested 4500; "
-    "retry in 123.5 s), 4 attempt(s)"
+    "retry in 123.5 s), 1 attempt(s)"
 )
+GROQ_HEADERS = {
+    "x-ratelimit-limit-requests": "1000",
+    "x-ratelimit-limit-tokens": "8000",
+    "x-ratelimit-remaining-requests": "990",
+    "x-ratelimit-remaining-tokens": "7900",
+    "x-ratelimit-reset-requests": "2h",
+    "x-ratelimit-reset-tokens": "1s",
+}
 
 
-def groq_429(request: httpx.Request) -> httpx.Response:
-    """A persistent Groq-style 429 whose body names the organisation, project, account
-    and a key; the response headers are the documented rate-limit headers."""
+def groq_429(request: httpx.Request, retry_after: str = "1", kind: str = "TPD") -> httpx.Response:
+    """A Groq-style 429 whose body names the organisation, project, account and a key;
+    the response headers are the documented rate-limit headers."""
     assert request.headers["authorization"] == f"Bearer {GROQ_KEY}"
+    per = {"TPD": "tokens per day", "TPM": "tokens per minute"}[kind]
+    limit = {"TPD": "Limit 200000, Used 199500", "TPM": "Limit 8000, Used 7900"}[kind]
     message = (
         f"Rate limit reached for model `openai/gpt-oss-120b` in organization `{ORG}` "
-        f"project `{PROJECT}` account `{ACCOUNT}` (key {OTHER_KEY}) on tokens per day (TPD): "
-        "Limit 200000, Used 199500, Requested 4500. Please try again in 2m3.5s."
+        f"project `{PROJECT}` account `{ACCOUNT}` (key {OTHER_KEY}) on {per} ({kind}): "
+        f"{limit}, Requested 4500. Please try again in 2m3.5s."
     )
     body = {"error": {"message": message, "type": "tokens", "code": "rate_limit_exceeded"}}
-    headers = {
-        "retry-after": "1",
-        "x-ratelimit-limit-requests": "1000",
-        "x-ratelimit-limit-tokens": "8000",
-        "x-ratelimit-remaining-requests": "990",
-        "x-ratelimit-remaining-tokens": "0",
-        "x-ratelimit-reset-requests": "2h",
-        "x-ratelimit-reset-tokens": "7.5s",
-    }
+    headers = {**GROQ_HEADERS, "retry-after": retry_after, "x-ratelimit-remaining-tokens": "0"}
     return httpx.Response(429, json=body, headers=headers)
+
+
+def groq_answer(request: httpx.Request) -> httpx.Response:
+    """A Groq-style 200 answering from the first passage in the request."""
+    user = json.loads(request.content)["messages"][1]["content"]
+    first = re.search(r"\[chunk_id: (\S+)\]", user).group(1)
+    content = answer_json(("Members get a blue card.", True, [first]))
+    body = {
+        "model": "openai/gpt-oss-120b",
+        "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": 1500,
+            "completion_tokens": 300,
+            "completion_tokens_details": {"reasoning_tokens": 100},
+        },
+    }
+    return httpx.Response(200, json=body, headers=GROQ_HEADERS)
+
+
+def groq_backends(handler, slept: list[float]) -> runner.Backends:  # noqa: ANN001
+    """The real GroqProvider with the eval's retry hook (as make_llm builds it), over an
+    in-process transport; the provider's own sleeps are recorded, never taken."""
+    from app.llm.provider import GroqProvider
+    from eval.pacing import retry_allowed
+
+    clock = Clock()
+
+    def provider(s) -> GroqProvider:  # noqa: ANN001
+        return GroqProvider(
+            s,
+            transport=httpx.MockTransport(handler),
+            sleep=slept.append,
+            should_retry=retry_allowed,
+        )
+
+    return runner.Backends(
+        retriever=factory(FakeRetriever()),
+        llm=provider,
+        lookup=fake_lookup,
+        clock=clock,
+        sleep=clock.sleep,
+        logging=lambda _settings: None,
+    )
+
+
+@pytest.fixture
+def keyed(env: dict, monkeypatch: pytest.MonkeyPatch) -> dict:
+    settings = env["settings"].model_copy(update={"groq_api_key": SecretStr(GROQ_KEY)})
+    monkeypatch.setattr(runner, "get_settings", lambda: settings)
+    return env
+
+
+def test_make_llm_wires_the_daily_limit_hook(keyed: dict) -> None:
+    from eval.pacing import retry_allowed
+
+    provider = runner.make_llm(runner.get_settings())
+    assert provider._should_retry is retry_allowed
+    provider.close()
+
+
+def test_a_daily_limit_429_stops_at_once_and_resume_works(
+    keyed: dict, capsys: pytest.CaptureFixture[str]
+) -> None:
+    slept: list[float] = []
+    calls = {"n": 0}
+
+    def tpd_then_ok(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return groq_429(request, retry_after="400") if calls["n"] == 2 else groq_answer(request)
+
+    argv = ["--file", str(keyed["dev"]), "--out", str(keyed["out"])]
+    assert runner.main(argv, backends=groq_backends(tpd_then_ok, slept)) == runner.EXIT_STOPPED
+    assert slept == [] and calls["n"] == 2  # no retry, no sleep: d001 answered, d002 stopped
+    (run_dir,) = run_dirs(keyed["out"])
+    run, rows, _ = read(run_dir)
+    assert run["status"] == "partial" and run["status_reason"] == f"daily limit: {DIAGNOSTICS}"
+    assert run["provider_try_again_at"].endswith("+00:00")  # Groq's time, UTC
+    assert [(r["id"], r["status"]) for r in rows] == [("d001", "answered"), ("d002", "error")]
+    error = rows[1]["error"]
+    assert (error["daily_limit"], error["daily_limit_basis"], error["attempts"]) == (
+        True,
+        "tokens_per_day",
+        1,
+    )
+    err = capsys.readouterr().err
+    assert runner.DAILY_STOP_MESSAGE in err and f"--resume {run_dir.name}" in err
+    assert "Provider try-again time (Groq's, UTC; not a resume time)" in err
+
+    resume = ["--resume", run_dir.name, "--file", str(keyed["dev"]), "--out", str(keyed["out"])]
+    assert runner.main(resume, backends=groq_backends(groq_answer, slept)) == 0
+    run, rows, _ = read(run_dir)
+    assert run["status"] == "complete" and run["provider_try_again_at"] is None
+    assert [r["id"] for r in rows if r["status"] != "error"] == IDS  # one answer per record
+    assert slept == []
+
+
+def test_a_429_that_succeeds_on_retry_is_counted_from_the_providers_own_events(
+    keyed: dict,
+) -> None:
+    slept: list[float] = []
+    sent = {"n": 0}
+
+    def once_429(request: httpx.Request) -> httpx.Response:
+        sent["n"] += 1
+        if sent["n"] == 1:  # per-minute: retried after retry-after
+            return groq_429(request, retry_after="2", kind="TPM")
+        return groq_answer(request)
+
+    argv = ["--file", str(keyed["dev"]), "--out", str(keyed["out"]), "--ids", "d001"]
+    assert runner.main(argv, backends=groq_backends(once_429, slept)) == 0
+    assert slept == [2.0]
+    _, (row,), summary = read(run_dirs(keyed["out"])[0])
+    assert row["status"] == "answered"
+    assert row["answer"]["attempts"][0]["transport_retries"] == 1
+    assert row["provisional"]["integrity"]["http_429"] == 1
+    (call,) = row["pacing"]["calls"]
+    assert (call["attempts"], call["transport_retries"], call["requests"]) == (2, 1, 2)
+    assert call["http_statuses"] == ["429", "200"]
+    op = summary["answers"]["operational"]
+    assert (op["http_429"], op["transport_retries"], op["requests"]) == (1, 1, 2)
+
+
+def test_a_persistent_per_minute_429_counts_every_real_attempt(keyed: dict) -> None:
+    slept: list[float] = []
+    argv = ["--file", str(keyed["dev"]), "--out", str(keyed["out"]), "--ids", "d001"]
+    handler = lambda r: groq_429(r, retry_after="2", kind="TPM")  # noqa: E731
+    assert runner.main(argv, backends=groq_backends(handler, slept)) == runner.EXIT_STOPPED
+    assert slept == [2.0, 2.0, 2.0]
+    run, (row,), summary = read(run_dirs(keyed["out"])[0])
+    assert run["status_reason"].startswith("persistent HTTP 429 rate limited (tokens per minute")
+    assert run["status_reason"].endswith("4 attempt(s)")
+    assert (row["error"]["attempts"], row["error"]["http_statuses"]) == (4, ["429"] * 4)
+    assert summary["answers"]["operational"]["http_429"] == 4
 
 
 @pytest.fixture
@@ -1133,12 +1407,18 @@ def test_provider_error_bodies_never_reach_files_logs_or_the_console(
     restore_logging: None,
 ) -> None:
     from app.llm.provider import GroqProvider
+    from eval.pacing import retry_allowed
 
     settings = env["settings"].model_copy(update={"groq_api_key": SecretStr(GROQ_KEY)})
     monkeypatch.setattr(runner, "get_settings", lambda: settings)
 
-    def provider(s) -> GroqProvider:  # noqa: ANN001
-        return GroqProvider(s, transport=httpx.MockTransport(groq_429), sleep=lambda _s: None)
+    def provider(s) -> GroqProvider:  # noqa: ANN001  (as make_llm builds it)
+        return GroqProvider(
+            s,
+            transport=httpx.MockTransport(groq_429),
+            sleep=lambda _s: None,
+            should_retry=retry_allowed,
+        )
 
     # Precondition: the provider's own error does carry the identifiers.
     with pytest.raises(LLMError, match=ORG):
@@ -1166,25 +1446,217 @@ def test_provider_error_bodies_never_reach_files_logs_or_the_console(
         assert "organization" not in text and "rate_limit_exceeded" not in text, name
 
     run, rows, summary = read(run_dir)
-    assert run["status_reason"] == f"persistent {DIAGNOSTICS}"
+    assert run["status_reason"] == f"daily limit: {DIAGNOSTICS}"
     assert summary["status_reason"] == run["status_reason"]
     assert [(r["id"], r["status"]) for r in rows] == [("d001", "error"), ("d001", "error")]
     assert rows[-1]["answer"]["error"] == DIAGNOSTICS
     assert rows[-1]["error"] == {
         "category": "rate_limited",
         "http_status": 429,
-        "attempts": 4,
-        "retries": 3,
-        "persistent_429": True,
+        "attempts": 1,
+        "retries": 0,
+        "http_statuses": ["429"],
+        "daily_limit": True,
+        "persistent_429": False,
         "rate_limit": {
             "limit": "tokens_per_day",
             "limit_value": 200000,
             "used": 199500,
             "requested": 4500,
             "retry_in_s": 123.5,
+            "retry_after_s": 1.0,
         },
+        "daily_limit_basis": "tokens_per_day",
     }
-    assert rows[-1]["pacing"]["requests"] == 4
-    assert f"Stopped: persistent {DIAGNOSTICS}" in out.err
+    assert rows[-1]["pacing"]["requests"] == 1
+    assert runner.DAILY_STOP_MESSAGE in out.err and f"Detail: {DIAGNOSTICS}" in out.err
+    assert set(run["redaction"]) >= {"results.jsonl", "summary.json", "summary.md", "console"}
     assert "groq_rate_limit" in out.err  # the provider's header log ran, masked
     assert "remaining_tokens=0" in out.err or '"remaining_tokens": "0"' in out.err
+
+
+# ---------------------------------------------------------------- segments and `today`
+
+
+def test_a_resume_on_a_later_day_keeps_the_runs_today_and_fingerprint(env: dict) -> None:
+    with pytest.raises(RuntimeError, match="boom"):
+        start_full(env, FakeRetriever(fail_at=5), AnswerLLM(), today=date(2026, 11, 7))
+    (run_dir,) = run_dirs(env["out"])
+    again = AnswerLLM()
+    assert resume_full(env, run_dir, FakeRetriever(), again, today=date(2026, 11, 8)) == 0
+    assert all("Today's date is 2026-11-07." in m[0]["content"] for m in again.messages)
+    run, rows, _ = read(run_dir)
+    assert run["today"] == "2026-11-07" and "today" not in run["fingerprint"]
+    first, second = run["segments"]
+    for segment in (first, second):  # every segment keeps the run's own values
+        assert segment["today"] == "2026-11-07"
+        assert segment["fingerprint_sha256"] == run["fingerprint_sha256"]
+        assert set(segment) >= {"started_at", "ended_at", "commit", "lines_written", "usage"}
+    assert (first["status"], first["status_reason"]) == ("partial", "error: RuntimeError")
+    assert first["lines_written"] == 2 and first["usage"]["calls"] == 2  # d001, d002
+    assert (second["status"], second["lines_written"]) == ("complete", 6)
+    assert second["usage"]["calls"] == 6 and second["usage"]["requests"] == 6
+    assert len(rows) == 8
+
+
+def test_a_resume_is_refused_when_the_runs_today_is_missing(
+    env: dict, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(RuntimeError):
+        start_full(env, FakeRetriever(fail_at=5), AnswerLLM())
+    (run_dir,) = run_dirs(env["out"])
+    run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    del run["today"]
+    (run_dir / "run.json").write_text(json.dumps(run), encoding="utf-8")
+    before = (run_dir / "run.json").read_bytes()
+    assert resume_full(env, run_dir, FakeRetriever(), AnswerLLM()) == 1
+    assert "no valid `today`" in capsys.readouterr().err
+    assert (run_dir / "run.json").read_bytes() == before  # nothing written, no new segment
+
+
+# ---------------------------------------------------------------- redaction counts, labels
+
+
+def test_run_json_counts_masks_per_file_and_never_the_values(env: dict) -> None:
+    from eval.redaction import RULE_NAMES
+
+    assert start_full(env, FakeRetriever(), AnswerLLM(), "--ids", "d001") == 0
+    run = read(run_dirs(env["out"])[0])[0]
+    zero = dict.fromkeys(RULE_NAMES, 0)
+    assert run["redaction"]["results.jsonl"] == zero and run["redaction"]["console"] == zero
+    assert "run.json" not in run["redaction"]  # a file cannot count itself
+
+    fake_id = "org_01fictional9xyz"
+    llm = AnswerLLM(text=f"Write to {fake_id} for help.")
+    assert start_full(env, FakeRetriever(), llm, "--ids", "d001,d002") == 0
+    run_dir = run_dirs(env["out"])[-1]
+    run = read(run_dir)[0]
+    assert run["redaction"]["results.jsonl"]["account_id"] == 2  # one per answer
+    for path in run_dir.iterdir():
+        assert fake_id not in path.read_text(encoding="utf-8"), path.name
+
+
+def test_summaries_label_answers_provisional_and_report_the_new_diagnostics(env: dict) -> None:
+    assert start_full(env, FakeRetriever(), AnswerLLM()) == 0
+    run_dir = run_dirs(env["out"])[0]
+    summary = read(run_dir)[2]
+    md = (run_dir / "summary.md").read_text(encoding="utf-8")
+    label = summary["answers"]["label"]
+    assert label.startswith("provisional (code-only)") and label[1:] in md  # same text
+    assert "Sensitivity view, abstentions the model chose" in md
+    assert "Forced abstentions by source: none" in md
+    assert summary["answers"]["abstention"]["model_chosen_only"]["tp"] == 1  # d005
+    assert summary["answers"]["operational"]["near_cap"] == {
+        "threshold_tokens": 1639,
+        "records": 0,
+        "ids": [],
+    }
+    assert "Near the completion cap (an attempt used >= 1639 completion tokens" in md
+
+
+# ---------------------------------------------------------------- discarded model output
+
+
+OFF_TOPIC = "Aadhaar seeding happens at the bank."  # fictional
+
+
+def test_discarded_model_output_is_kept_for_developers_only(env: dict) -> None:
+    from eval.pacing import model_output
+
+    q1, q2, q3 = (r["question"] for r in RECORDS[:3])
+    not_factual = answer_json((OFF_TOPIC, False, []))  # forced abstention: no_factual
+    invalid = answer_json(("Members get a red car.", True, ["fabricated"]))  # retried
+    script = {q1: [not_factual], q2: [invalid]}
+    assert (
+        start_full(env, FakeRetriever(), AnswerLLM(script=script), "--ids", "d001,d002,d003") == 0
+    )
+    run_dir = run_dirs(env["out"])[0]
+    _, rows, _ = read(run_dir)
+    d001, d002, d003 = rows
+
+    assert d001["status"] == "abstained" and d001["answer"]["abstain_source"] == "no_factual"
+    assert d001["pacing"]["calls"][0]["discarded_model_output"] == model_output(not_factual)
+    assert d001["answer"]["sentences"] == []  # the user saw only the abstain message
+
+    assert d002["status"] == "answered" and d002["answer"]["retried"]
+    first, second = d002["pacing"]["calls"]
+    assert first["discarded_model_output"]["sentences"][0]["citations"] == ["fabricated"]
+    assert "discarded_model_output" not in second  # what the user saw is the answer itself
+
+    assert "discarded_model_output" not in d003["pacing"]["calls"][0]  # answered as given
+
+    # Never in the answer, the summaries or the spot-check file.
+    for row in rows:
+        assert OFF_TOPIC not in json.dumps(row["answer"]) and "red car" not in json.dumps(
+            row["answer"]
+        )
+    for name in ("summary.json", "summary.md", "spot_check.json"):
+        text = (run_dir / name).read_text(encoding="utf-8")
+        assert OFF_TOPIC not in text and "red car" not in text and "discarded" not in text
+
+
+def test_discarded_model_output_is_redacted(env: dict) -> None:
+    fake_id = "acct_7fictional3"
+    q1 = RECORDS[0]["question"]
+    script = {q1: [answer_json((f"Ask {fake_id}.", False, []))]}
+    assert start_full(env, FakeRetriever(), AnswerLLM(script=script), "--ids", "d001") == 0
+    run_dir = run_dirs(env["out"])[0]
+    text = (run_dir / "results.jsonl").read_text(encoding="utf-8")
+    assert fake_id not in text and "Ask [REDACTED-ID]." in text
+    assert read(run_dir)[0]["redaction"]["results.jsonl"]["account_id"] == 1
+
+
+def test_capturing_output_changes_no_answer() -> None:
+    from app.rag.answer import answer_question
+    from eval.pacing import Limits, PacedLLM, Pacer
+    from tests.rag_fakes import FakeLLM, lookup_from, manifest
+    from tests.rag_fakes import FakeRetriever as ChunkRetriever
+
+    chunks = [payload("u1", "pmay_u"), payload("g1", "pmay_g")]
+    scripts = [
+        (answer_json(("Members get a blue card.", True, ["u1"])),),
+        (answer_json((OFF_TOPIC, False, [])),),
+        (
+            answer_json(("Bad.", True, ["x"])),
+            answer_json(("Members get a blue card.", True, ["u1"])),
+        ),
+        ("not json", "still not json"),
+    ]
+
+    def run(outputs: tuple, capture: bool) -> dict:
+        clock = Clock()
+        pacer = Pacer(Limits(), clock=clock, sleep=clock.sleep)
+        llm = PacedLLM(FakeLLM(*outputs), pacer, max_retries=3, capture_outputs=capture)
+        llm.start_record()
+        result = answer_question(
+            "Tell me about PMAY-U",
+            retriever=ChunkRetriever(chunks),
+            llm=llm,
+            lookup=lookup_from(*chunks),
+            manifest=manifest(),
+            today=date(2026, 11, 7),
+        )
+        return result.model_dump(exclude={"timings_ms"})
+
+    for outputs in scripts:
+        assert run(outputs, capture=True) == run(outputs, capture=False)
+
+
+def test_ask_output_never_shows_the_discarded_sentence() -> None:
+    from app.rag.answer import answer_question
+    from scripts.ask import render
+    from tests.rag_fakes import FakeLLM, lookup_from, manifest
+    from tests.rag_fakes import FakeRetriever as ChunkRetriever
+
+    chunks = [payload("u1", "pmay_u")]
+    result = answer_question(  # the ordinary answer path, as ask.py calls it
+        "Tell me about PMAY-U",
+        retriever=ChunkRetriever(chunks),
+        llm=FakeLLM(answer_json((OFF_TOPIC, False, []))),
+        lookup=lookup_from(*chunks),
+        manifest=manifest(),
+        today=date(2026, 11, 7),
+    )
+    assert result.status == "abstained" and result.abstain_source == "no_factual"
+    for shown in (render(result), result.model_dump_json()):
+        assert OFF_TOPIC not in shown and "discarded_model_output" not in shown
