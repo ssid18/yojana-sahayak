@@ -25,7 +25,10 @@ Run folder (dev: eval/reports/<run_id>/; test: under --out, outside the reposito
   rule (counts only; run.json does not count its own);
 - results.jsonl: one line per record, appended and flushed to disk as each one finishes;
 - summary.json, summary.md: rebuilt from results.jsonl (also by --summarize). They hold no
-  timestamps, so rebuilding them reproduces the same bytes; run.json records the times;
+  timestamps, so rebuilding them reproduces the same bytes; run.json records the times.
+  In full mode their operational section has two views: all attempts (every line, lines
+  superseded on resume included, checked against run.json's segment usage) and the
+  latest line per record (the answers the summary is about);
 - spot_check.json (full mode): the SCORING §6 sample of answered records, judge and human
   fields empty. Entries are only ever added, so recorded verdicts are kept; --summarize
   does not touch it.
@@ -279,6 +282,11 @@ def load_results(path: Path) -> tuple[dict[str, dict], list[bytes], int]:
             raise RunError(f"{path} line {n} is not valid JSON: the run file is damaged") from None
         rows[row["id"]] = row  # the latest line for an id wins
     return rows, parts, len(tail)
+
+
+def parse_lines(lines: list[bytes]) -> list[dict]:
+    """Every complete results line in file order, superseded lines included."""
+    return [json.loads(raw.decode("utf-8")) for raw in lines]
 
 
 def needs_run(row: dict | None) -> bool:
@@ -560,7 +568,9 @@ def discarded_outputs(result: object, outputs: list[dict | None]) -> dict[int, d
 # ---------------------------------------------------------------- summary
 
 
-def build_summary(run: dict, rows: dict[str, dict]) -> dict:
+def build_summary(run: dict, rows: dict[str, dict], lines: list[dict] | None = None) -> dict:
+    """`rows`: the latest line per record; `lines`: every results line, superseded ones
+    included (full mode's all-attempts usage view; default: `rows`)."""
     selection = run["fingerprint"]["selection"]
     present = [rows[i] for i in selection if i in rows]
     missing = [i for i in selection if i not in rows]
@@ -587,7 +597,12 @@ def build_summary(run: dict, rows: dict[str, dict]) -> dict:
     }
     if full:
         max_tokens = run.get("settings", {}).get("llm_max_completion_tokens")
-        summary["answers"] = summarize_answers(present, max_tokens)
+        summary["answers"] = summarize_answers(
+            present,
+            max_tokens,
+            lines=present if lines is None else lines,
+            segments=run.get("segments"),
+        )
     return summary
 
 
@@ -623,16 +638,44 @@ def _answer_row(name: str, block: dict) -> str:
     )
 
 
-def render_operational(op: dict) -> list[str]:
+def render_all_attempts(all_op: dict) -> list[str]:
+    t, seg = all_op["totals"], all_op["segments"]
+    superseded = _ids([f"line {s['line']} {s['id']} ({s['status']})" for s in all_op["superseded"]])
+    if not seg["compared"]:
+        check = f"not compared ({seg['reason']})"
+    elif seg["all_match"]:
+        check = "matches on every field"
+    else:
+        check = "differs: " + "; ".join(
+            f"{field} {t[field]} in lines vs {seg['sums'][field]} in segments"
+            for field, ok in seg["matches"].items()
+            if not ok
+        )
+    return [
+        "",
+        "### All attempts (every results line, including lines superseded on resume)",
+        "",
+        f"- Results lines: {all_op['lines']} · superseded on resume: {superseded}.",
+        f"- Requests: {t['requests']} · provider calls (failed calls included): {t['calls']} "
+        f"· HTTP 429: {t['http_429']} · transport retries: {t['transport_retries']}.",
+        f"- Tokens: prompt {t['prompt_tokens']}, completion {t['completion_tokens']} (a failed "
+        f"call counts 0) · pacing waits: {t['pacing_wait_s']} s.",
+        f"- Against run.json segment usage ({seg['segments']} segment(s)): {check}.",
+    ]
+
+
+def render_operational(op: dict, all_op: dict | None = None) -> list[str]:
     lat, fl, est, tok = op["latency_ms"], op["finish_length"], op["prompt_estimate"], op["tokens"]
     drops = ", ".join(f"{rule}: {n}" for rule, n in op["dropped"]["by_rule"].items())
     tokens = "; ".join(
         f"{kind} total {t['total']}, mean {_whole(t['mean'])}, p95 {_whole(t['p95'])}"
         for kind, t in tok.items()
     )
-    return [
-        "",
-        "## Operational",
+    head = ["", "## Operational"]
+    if all_op is not None:
+        head += render_all_attempts(all_op)
+        head += ["", "### Latest line per record (the answers above)"]
+    return head + [
         "",
         f"- Latency (retrieval + LLM; excludes pacing waits and 429 back-off), n = {lat['n']}: "
         f"p50 {_whole(lat['p50'])} ms, p95 {_whole(lat['p95'])} ms.",
@@ -754,7 +797,7 @@ def render_answers(a: dict) -> list[str]:
     ]
     if a["errors"]:
         out.append(f"- Provider errors (--resume re-runs them): {', '.join(a['errors'])}")
-    return out + render_operational(a["operational"])
+    return out + render_operational(a["operational"], a.get("operational_all_attempts"))
 
 
 def render_summary(summary: dict) -> str:
@@ -816,8 +859,14 @@ def render_summary(summary: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def write_summary(run_dir: Path, run: dict, rows: dict[str, dict], secrets: list[str]) -> str:
-    summary = build_summary(run, rows)
+def write_summary(
+    run_dir: Path,
+    run: dict,
+    rows: dict[str, dict],
+    secrets: list[str],
+    lines: list[dict] | None = None,
+) -> str:
+    summary = build_summary(run, rows, lines)
     write_json(run_dir / SUMMARY_JSON, summary, secrets)
     text = safe_text(render_summary(summary), secrets, SUMMARY_MD)
     (run_dir / SUMMARY_MD).write_text(text, encoding="utf-8", newline="\n")
@@ -1145,7 +1194,7 @@ def execute(
         )
         end_segment(segment, run, len(lines_after) - len(lines_before), meter)
         write_run(run_dir, run, secrets)  # the status first, in case a later write fails
-        text = write_summary(run_dir, run, rows, secrets)
+        text = write_summary(run_dir, run, rows, secrets, parse_lines(lines_after))
         if run["mode"] == MODE_FULL:
             update_spot_check(run_dir, run, rows, secrets)
         write_run(run_dir, run, secrets)  # again, with the summaries' mask counts
@@ -1292,12 +1341,13 @@ def main(
 def summarize(run_dir: Path, split: str) -> int:
     """Rebuild the summary from results.jsonl: no model, no index, no dataset."""
     run = load_run(run_dir, split)
-    rows, _, partial = load_results(run_dir / RESULTS_FILE)
+    rows, lines, partial = load_results(run_dir / RESULTS_FILE)
     if partial:
         print(f"Note: ignored an incomplete last line ({partial} bytes)", file=sys.stderr)
     if split == "test":
         log_test_run("summarize", run)
-    print(write_summary(run_dir, run, rows, get_settings().secret_values()))
+    secrets = get_settings().secret_values()
+    print(write_summary(run_dir, run, rows, secrets, parse_lines(lines)))
     return 0
 
 

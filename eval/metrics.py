@@ -323,9 +323,11 @@ def near_cap(rows: list[dict], max_completion_tokens: int | None) -> dict:
 
 
 def operational(rows: list[dict], max_completion_tokens: int | None = None) -> dict:
-    """Latency is retrieval + LLM time for records that called the LLM (not errors): it
-    leaves out pacing waits and 429 back-off, which are reported separately. HTTP 429s
-    and transport retries are the provider's own counts per call, failed calls included."""
+    """The latest line per record only (lines superseded on resume are in
+    operational_all_attempts). Latency is retrieval + LLM time for records that called
+    the LLM (not errors): it leaves out pacing waits and 429 back-off, which are reported
+    separately. HTTP 429s and transport retries are the provider's own counts per call,
+    failed calls included."""
     integrity = [r["provisional"]["integrity"] for r in rows]
     llm_rows = [r for r in rows if r["provisional"]["integrity"]["llm_called"]]
     latency = [
@@ -390,10 +392,86 @@ def operational(rows: list[dict], max_completion_tokens: int | None = None) -> d
     }
 
 
-def summarize_answers(rows: list[dict], max_completion_tokens: int | None = None) -> dict:
+SEGMENT_USAGE_FIELDS = (
+    "calls",
+    "requests",
+    "prompt_tokens",
+    "completion_tokens",
+    "http_429",
+    "transport_retries",
+)
+
+
+def operational_all_attempts(lines: list[dict], segments: list[dict] | None) -> dict:
+    """What the run used in total: every results line, including lines superseded on
+    resume (a provider-error line is superseded when --resume re-runs that record).
+    A failed call has no token counts, so it counts 0 tokens; its requests, HTTP 429s and
+    transport retries count as the provider reported them. The totals are compared with
+    the usage run.json recorded per segment as the run went."""
+    last_line = {row["id"]: n for n, row in enumerate(lines, 1)}
+    calls = [c for row in lines for c in row["pacing"]["calls"]]
+    totals = {
+        "calls": len(calls),
+        "requests": sum(row["pacing"]["requests"] for row in lines),
+        "prompt_tokens": sum(c.get("prompt_tokens") or 0 for c in calls),
+        "completion_tokens": sum(c.get("completion_tokens") or 0 for c in calls),
+        "http_429": sum((c.get("http_statuses") or []).count("429") for c in calls),
+        "transport_retries": sum(c.get("transport_retries") or 0 for c in calls),
+        "pacing_wait_s": round(sum(row["pacing"]["wait_s"] for row in lines), 2),
+    }
+    # Waits are rounded to 0.01 s per call and per line, the segment total only once.
+    tolerance = round(0.005 * (len(calls) + len(lines)), 3)
+    return {
+        "lines": len(lines),
+        "superseded": [
+            {"line": n, "id": row["id"], "status": row["status"]}
+            for n, row in enumerate(lines, 1)
+            if last_line[row["id"]] != n
+        ],
+        "totals": totals,
+        "segments": compare_segments(totals, segments, tolerance),
+    }
+
+
+def compare_segments(totals: dict, segments: list[dict] | None, wait_tolerance_s: float) -> dict:
+    """Line totals against the sum of run.json's per-segment usage, field by field.
+    Not compared when a segment has no usage record (e.g. it ended before the LLM
+    provider was created)."""
+    segments = segments or []
+    fields = (*SEGMENT_USAGE_FIELDS, "pacing_wait_s")
+    usages = [s.get("usage") for s in segments]
+    if not segments or any(u is None or any(f not in u for f in fields) for u in usages):
+        reason = "no segments recorded" if not segments else "a segment has no usage record"
+        return {"segments": len(segments), "compared": False, "reason": reason}
+    sums = {f: sum(u[f] for u in usages) for f in SEGMENT_USAGE_FIELDS}
+    sums["pacing_wait_s"] = round(sum(u["pacing_wait_s"] for u in usages), 2)
+    matches = {f: totals[f] == sums[f] for f in SEGMENT_USAGE_FIELDS}
+    matches["pacing_wait_s"] = abs(totals["pacing_wait_s"] - sums["pacing_wait_s"]) <= (
+        wait_tolerance_s + 1e-9
+    )
+    return {
+        "segments": len(segments),
+        "compared": True,
+        "sums": sums,
+        "matches": matches,
+        "all_match": all(matches.values()),
+        "pacing_wait_tolerance_s": wait_tolerance_s,
+    }
+
+
+def summarize_answers(
+    rows: list[dict],
+    max_completion_tokens: int | None = None,
+    lines: list[dict] | None = None,
+    segments: list[dict] | None = None,
+) -> dict:
     """Full-mode answer summary from per-record rows: ready records overall and by
     behaviour, scheme and language; drafts separately; then abstention, follow_up,
-    the judge's pending work and operational metrics. Labelled provisional throughout."""
+    the judge's pending work and operational metrics. Labelled provisional throughout.
+
+    `rows` is the latest line per record (the answers the summary is about); `lines` is
+    every results line, superseded ones included, for the all-attempts usage view
+    (default: `rows`, i.e. a run with nothing superseded)."""
     ready = [r for r in rows if r["record_status"] == "ready"]
     blocking: dict[str, list[str]] = {}
     for row in ready:
@@ -419,4 +497,7 @@ def summarize_answers(rows: list[dict], max_completion_tokens: int | None = None
             "criteria": dict(sorted(criteria.items())),
         },
         "operational": operational(rows, max_completion_tokens),
+        "operational_all_attempts": operational_all_attempts(
+            rows if lines is None else lines, segments
+        ),
     }

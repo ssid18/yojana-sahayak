@@ -13,6 +13,7 @@ from eval.metrics import (
     gold_ranks,
     metric_block,
     operational,
+    operational_all_attempts,
     percentile,
     recall_at_k,
     reciprocal_rank,
@@ -417,6 +418,118 @@ def test_operational_latency_leaves_out_waits_errors_and_records_without_the_llm
         "mean_actual": pytest.approx(400 / 3),
     }
     assert op["near_cap"] == {"threshold_tokens": None, "records": 0, "ids": []}  # no limit given
+
+
+def paced(*calls: dict, wait_s: float = 0.0) -> dict:
+    """A result row's pacing block from per-call usage."""
+    full = [
+        {
+            "estimated_prompt_tokens": 120,
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "http_statuses": ["200"],
+        }
+        | c
+        for c in calls
+    ]
+    return {"calls": full, "requests": len(full), "wait_s": wait_s}
+
+
+def usage(calls: int, prompt: int, completion: int, http_429: int, wait_s: float) -> dict:
+    """One run.json segment's usage record."""
+    return {
+        "calls": calls,
+        "requests": calls,
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "http_429": http_429,
+        "transport_retries": 0,
+        "pacing_wait_s": wait_s,
+    }
+
+
+def resumed_lines() -> tuple[list[dict], list[dict]]:
+    """d2 hit a daily-limit 429 in segment 1 and was answered on resume (segment 2)."""
+    lines = [
+        arow("d1", pacing=paced({"prompt_tokens": 100, "completion_tokens": 20}, wait_s=1.0)),
+        arow(
+            "d2",
+            status="error",
+            integrity={"llm_called": False, "attempts": 0},
+            pacing=paced({"http_statuses": ["429"]}, wait_s=40.17),
+        ),
+        arow("d2", pacing=paced({"prompt_tokens": 110, "completion_tokens": 30})),
+    ]
+    segments = [
+        {"number": 1, "usage": usage(2, 100, 20, 1, 41.17)},
+        {"number": 2, "usage": usage(1, 110, 30, 0, 0.0)},
+    ]
+    return lines, segments
+
+
+def test_the_all_attempts_view_counts_a_superseded_daily_limit_line() -> None:
+    lines, segments = resumed_lines()
+    latest = operational([lines[0], lines[2]])
+    assert (latest["requests"], latest["http_429"]) == (2, 0)  # unchanged: latest lines only
+
+    every = operational_all_attempts(lines, segments)
+    assert every["lines"] == 3
+    assert every["superseded"] == [{"line": 2, "id": "d2", "status": "error"}]
+    assert every["totals"] == {
+        "calls": 3,
+        "requests": 3,
+        "prompt_tokens": 210,  # the failed call counts 0 tokens
+        "completion_tokens": 50,
+        "http_429": 1,
+        "transport_retries": 0,
+        "pacing_wait_s": 41.17,
+    }
+    check = every["segments"]
+    assert check["compared"] and check["all_match"] and check["segments"] == 2
+    assert all(check["matches"].values())
+
+
+def test_a_difference_from_the_segment_usage_is_reported_per_field() -> None:
+    lines, segments = resumed_lines()
+    segments[1]["usage"]["prompt_tokens"] = 999
+    check = operational_all_attempts(lines, segments)["segments"]
+    assert check["compared"] and not check["all_match"]
+    assert [f for f, ok in check["matches"].items() if not ok] == ["prompt_tokens"]
+    assert check["sums"]["prompt_tokens"] == 1099
+
+
+def test_pacing_waits_match_within_the_rounding_tolerance_only() -> None:
+    lines, segments = resumed_lines()  # 3 calls + 3 lines: tolerance 0.03 s
+    segments[0]["usage"]["pacing_wait_s"] = 41.19
+    check = operational_all_attempts(lines, segments)["segments"]
+    assert check["pacing_wait_tolerance_s"] == 0.03 and check["all_match"]
+    segments[0]["usage"]["pacing_wait_s"] = 41.25
+    check = operational_all_attempts(lines, segments)["segments"]
+    assert not check["matches"]["pacing_wait_s"] and not check["all_match"]
+
+
+def test_segments_without_usage_are_not_compared() -> None:
+    lines, segments = resumed_lines()
+    assert operational_all_attempts(lines, None)["segments"] == {
+        "segments": 0,
+        "compared": False,
+        "reason": "no segments recorded",
+    }
+    segments[1]["usage"] = None
+    assert operational_all_attempts(lines, segments)["segments"] == {
+        "segments": 2,
+        "compared": False,
+        "reason": "a segment has no usage record",
+    }
+
+
+def test_with_nothing_superseded_both_views_agree() -> None:
+    rows = [arow("d1"), arow("d2", "abstain", "abstained")]
+    summary = summarize_answers(rows)  # no separate lines: the rows are every line
+    every, latest = summary["operational_all_attempts"], summary["operational"]
+    assert every["superseded"] == [] and every["lines"] == 2
+    assert every["totals"]["requests"] == latest["requests"] == 2
+    assert every["totals"]["http_429"] == latest["http_429"] == 0
 
 
 def with_attempts(row: dict, *completion_tokens: int) -> dict:

@@ -1347,6 +1347,66 @@ def test_a_daily_limit_429_stops_at_once_and_resume_works(
     assert slept == []
 
 
+def test_the_summary_counts_every_attempt_across_a_daily_limit_stop_and_resume(
+    keyed: dict,
+) -> None:
+    calls = {"n": 0}
+
+    def tpd_then_ok(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return groq_429(request, retry_after="400") if calls["n"] == 2 else groq_answer(request)
+
+    slept: list[float] = []
+    out = ["--file", str(keyed["dev"]), "--out", str(keyed["out"])]
+    assert runner.main(out, backends=groq_backends(tpd_then_ok, slept)) == runner.EXIT_STOPPED
+    (run_dir,) = run_dirs(keyed["out"])
+    resume = ["--resume", run_dir.name, *out]
+    assert runner.main(resume, backends=groq_backends(groq_answer, slept)) == 0
+    run, lines, summary = read(run_dir)
+    latest = summary["answers"]["operational"]
+    every = summary["answers"]["operational_all_attempts"]
+
+    # d002's daily-limit line is superseded by its answer on resume
+    assert every["lines"] == len(IDS) + 1 == len(lines)
+    assert every["superseded"] == [{"line": 2, "id": "d002", "status": "error"}]
+    assert (latest["http_429"], every["totals"]["http_429"]) == (0, 1)
+    assert every["totals"]["requests"] == latest["requests"] + 1
+    assert every["totals"]["calls"] == latest["llm_calls"] + 1  # the failed call
+    # the line totals equal what run.json recorded per segment as the run went
+    usage = [s["usage"] for s in run["segments"]]
+    assert len(usage) == 2 and every["segments"]["compared"] and every["segments"]["all_match"]
+    for field in ("calls", "requests", "prompt_tokens", "completion_tokens", "http_429"):
+        assert every["totals"][field] == sum(u[field] for u in usage)
+
+    md = (run_dir / "summary.md").read_text(encoding="utf-8")
+    assert "### All attempts (every results line, including lines superseded on resume)" in md
+    assert "superseded on resume: line 2 d002 (error)" in md
+    assert "Against run.json segment usage (2 segment(s)): matches on every field." in md
+    assert "### Latest line per record (the answers above)" in md
+
+    # --summarize rebuilds the same bytes and leaves the run's own files alone
+    kept = ("results.jsonl", "run.json", "spot_check.json")
+    rebuilt = ("summary.json", "summary.md")
+    before = {name: (run_dir / name).read_bytes() for name in kept + rebuilt}
+    summarize = ["--summarize", run_dir.name, "--out", str(keyed["out"])]
+    for _ in range(2):
+        assert runner.main(summarize, retriever_factory=never_retrieve) == 0
+        assert {name: (run_dir / name).read_bytes() for name in kept + rebuilt} == before
+
+
+def test_without_a_resume_both_operational_views_agree(env: dict) -> None:
+    assert start_full(env, FakeRetriever(), AnswerLLM()) == 0
+    _, lines, summary = read(run_dirs(env["out"])[0])
+    latest = summary["answers"]["operational"]
+    every = summary["answers"]["operational_all_attempts"]
+    assert every["lines"] == len(lines) and every["superseded"] == []
+    assert every["totals"]["requests"] == latest["requests"]
+    assert every["totals"]["http_429"] == latest["http_429"]
+    assert every["totals"]["transport_retries"] == latest["transport_retries"]
+    assert every["totals"]["pacing_wait_s"] == latest["pacing_wait_s"]
+    assert every["segments"]["all_match"]
+
+
 def test_a_429_that_succeeds_on_retry_is_counted_from_the_providers_own_events(
     keyed: dict,
 ) -> None:
