@@ -136,3 +136,118 @@ official portal, are allowed.
 - `test.jsonl` lives outside the repository. The coding agent must not read it.
 - It's run only with an explicit `--split test`, at milestones.
 - A test failure that leads to a code or prompt change moves that question to dev.
+
+## 8. Amendment, 2026-11-09 (made before any judge call)
+Made before any judging. It changes no §2 pass criterion: it fixes how the judge's labels
+are defined, how code turns them into the §2 and §4 figures, and how §6 checks the judge.
+Where it differs from §4–§6 above, this section applies.
+
+### 8a. §4 metric definitions
+- **Populations.** Headline population P: `ready`, non-error records, `follow_up`
+  excluded (reported separately with the same formulas). A record whose needed label
+  comes from a call that ended in `judge_error` is **not scored**: excluded from the
+  denominator and listed.
+- **Behaviour pass** (per record: pass, fail or not scored). Decided by code: an
+  `abstain` record that abstained passes; any other record that abstained fails; an
+  `abstain` record that answered fails. Every other answered record, from the labels:
+  - `answer`: every key fact `present`, no must_not_contain item violated, and every
+    factual sentence carries a validated citation;
+  - `answer_with_staleness`: as `answer`, plus (`staleness_flagged`, or a source notice
+    was shown for an expected source document), plus `expired_rule_applied_as_current`
+    false;
+  - `correct_premise`: `premise_corrected`, every key fact `present` and cited (E2, §8c),
+    no violation;
+  - `per_scheme`: `per_scheme_separated`, every key fact `present`, no violation;
+  - `answer_limited`: every key fact `present`, no violation, no factual sentence with
+    sentence-level support `none`;
+  - `follow_up`: every key fact `present`, no violation.
+
+  Rate = pass / (pass + fail), overall and by behaviour, language and scheme.
+- **Secondary strict pass:** pass, and every factual sentence has sentence-level support
+  `full`. Not scored if the pass is not scored or a factual sentence's citation call ended
+  in `judge_error`. Reported overall and by behaviour beside the behaviour pass rate.
+- **Key-fact accuracy:** strict = present / labels; lenient = (present + partial) /
+  labels; partial, missing and contradicted counted separately. Judged-only view: the
+  labels of answered records with key facts and a valid behaviour call.
+  Abstentions-included view: plus the key facts of answerable records that abstained,
+  counted missing.
+- **Citation precision** over Q, the (sentence, citation) pairs of factual sentences in
+  answered records (valid citation calls only; `judge_error` pairs listed, never counted):
+  - headline: a pair is precise if labelled `full`, or `partial` in a sentence whose
+    sentence-level support is `full` (support split across passages); precision =
+    precise / |Q|;
+  - lenient: (`full` + `partial`) / |Q|;
+  - full-only: `full` / |Q|.
+
+  Non-factual sentences that carry citations get the same three figures in a separate
+  table and are never part of Q.
+- **must_not_contain:** item rate = violated items / judged items; record rate = records
+  with a violation / judged records with items. Answered records only.
+- **Judge errors:** per call type, `judge_error` / calls; retries likewise (consistency
+  retries counted separately); records with at least one `judge_error`.
+
+### 8b. §5a additions
+- The behaviour call also receives the text of each source notice the user was shown
+  (in order) and the list of optional fields that apply to the record.
+- A citation call is made for every sentence that carries a citation, factual or not.
+- The judge never sees model output the pipeline discarded, the model's own factual
+  flags or any pipeline diagnostic.
+
+### 8c. §5b output (replaces the schema in §5b)
+- **Behaviour call:** `question_id`; `key_facts[{index, label, sentences}]`, where
+  `sentences` lists the answer sentences stating the fact (E2; empty exactly when the
+  label is `missing`); `must_not_contain_violations[{index, violated, evidence}]` (the
+  evidence quotes the answer exactly; empty when not violated);
+  `sentences[{index, makes_factual_claim}]`; `premise_corrected`, `staleness_flagged`,
+  `expired_rule_applied_as_current` (E1), `per_scheme_separated` (true or false where they
+  apply, else null); `abstention_classification`; `reason` (at most 300 characters).
+  Code decides which fields apply: `premise_corrected` for `correct_premise`,
+  `staleness_flagged` for `answer_with_staleness`, E1 where a source notice was shown or
+  for `answer_with_staleness` (it counts toward the pass only there),
+  `per_scheme_separated` for `per_scheme`, and `abstention_classification` only for an
+  answer with no factual sentence.
+- **Citation call** (one per cited sentence): `question_id`, `sentence_index`, `support`
+  for the sentence, and `citations[{chunk_id, support}]` for each cited passage on its
+  own (E3).
+- **Labels.** Key facts: `present` = stated and correct; `partial` = stated incompletely
+  or imprecisely, nothing wrong; `missing` = not stated; `contradicted` = the answer states
+  something incompatible. Per citation: `full` = this passage alone supports everything
+  the sentence claims, with matching figures, dates and conditions; `partial` = it
+  supports some claims and contradicts none; `none` = it supports none or contradicts any
+  part. Sentence level: the same scale over all cited passages together.
+- **E2:** a key fact counts as cited only if at least one sentence assigned to it has a
+  citation labelled `full`. Support is never inferred from a citation marker. If a needed
+  citation call ended in `judge_error`, the record is not scored.
+- **Checks** (one retry with the problems listed, then `judge_error`): completeness and
+  indices, E2 sentences, evidence, which fields apply and reason length; and consistency:
+  a sentence labelled `full` or `partial` needs at least one pair labelled `full` or
+  `partial`, and a single-citation sentence carries the same label as its pair.
+- **Judge settings** (recorded in the run fingerprint): `openai/gpt-oss-20b`,
+  temperature 0, reasoning effort medium, at most 4,096 completion tokens for both call
+  types. Fixed with the prompts and schemas once the pilot passes.
+
+### 8d. §6 procedure and status (replaces the agreement rule in §6)
+- **Blind labelling:** a person labels the §6 sample (keyed on the answer run id) plus
+  every `judge_error` record. They see exactly the judge's inputs, never its labels or
+  why a record was sampled, and use the judge's own label definitions and checks. Labels
+  are locked (hashed) before they are compared.
+- **Per label type t:** n_t = items labelled by both (items from `judge_error` calls are
+  excluded and listed), a_t = exact matches; reported as a_t/n_t, the percentage and,
+  when n_t < 10, a Wilson 95% interval. `key_fact_sentences` compares the sentence sets
+  of facts neither side labels missing.
+- **Required types** (decide the status): `key_fact`, `makes_factual_claim`,
+  `sentence_support`, `citation_support`, `key_fact_sentences`. **Supplementary types**
+  (never decide it): `must_not_contain`, `expired_rule_applied_as_current`,
+  `premise_corrected`, `per_scheme_separated`, `staleness_flagged`,
+  `abstention_classification`; one below 0.90 is reported as a flagged disagreement.
+- **Status**, in this order: "not yet assessed" (no human labels); "unreliable" (a
+  required type with n_t ≥ 10 below 0.90); "insufficient human validation" (a required
+  type with n_t < 10); otherwise "reliable". Exactly 0.90 passes. Pooled agreement over
+  all types is reported as supplementary and never overrides a type-level result.
+  Behaviour pass agreement, derived in code from each side's labels, is reported only.
+- **Targeted check (not random):** the six `answer_with_staleness` records, d003 and d005,
+  labelled the same way; reported separately, never in the pooled rate or the status.
+- **Self-consistency:** a repeat judge pass on the pilot records with the identical
+  fingerprint, compared per label type; reported, not gated.
+- **Discarded model output** (d016 and d098 for H2b; d058 and d086 for H6) is read by a
+  person only. It is never judge input and never a metric.

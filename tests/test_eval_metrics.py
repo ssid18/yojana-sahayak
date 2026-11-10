@@ -499,13 +499,45 @@ def test_a_difference_from_the_segment_usage_is_reported_per_field() -> None:
 
 
 def test_pacing_waits_match_within_the_rounding_tolerance_only() -> None:
-    lines, segments = resumed_lines()  # 3 calls + 3 lines: tolerance 0.03 s
-    segments[0]["usage"]["pacing_wait_s"] = 41.19
+    lines, segments = resumed_lines()  # 3 calls + 2 segments: 0.005 * 5 = 0.025 s
+    segments[0]["usage"]["pacing_wait_s"] = 41.19  # 0.02 s off: within the bound
     check = operational_all_attempts(lines, segments)["segments"]
-    assert check["pacing_wait_tolerance_s"] == 0.03 and check["all_match"]
+    assert check["pacing_wait_tolerance_s"] == 0.025 and check["all_match"]
+    segments[0]["usage"]["pacing_wait_s"] = 41.20  # 0.03 s off: outside it
+    assert not operational_all_attempts(lines, segments)["segments"]["all_match"]
     segments[0]["usage"]["pacing_wait_s"] = 41.25
     check = operational_all_attempts(lines, segments)["segments"]
     assert not check["matches"]["pacing_wait_s"] and not check["all_match"]
+
+
+def test_the_wait_tolerance_bounds_the_rounding_difference() -> None:
+    """Rounded per call (lines) against rounded once per segment (run.json), as the pacer
+    and runner record them: the difference never exceeds 0.005 s x (calls + segments)."""
+    import random
+
+    from eval.metrics import wait_tolerance_s
+
+    rng = random.Random(20261109)
+    worst = 0.0
+    for _ in range(2000):
+        segments = []
+        line_total = 0.0
+        calls = 0
+        for _segment in range(rng.randint(1, 4)):
+            waits = [rng.uniform(0, 90) * rng.choice((0, 1)) for _ in range(rng.randint(0, 40))]
+            calls += len(waits)
+            per_line = [
+                round(sum(round(w, 2) for w in waits[i : i + 3]), 2)
+                for i in range(0, len(waits), 3)
+            ]
+            line_total += sum(per_line)
+            segments.append({"usage": {"pacing_wait_s": round(sum(waits), 2)}})
+        lines = round(line_total, 2)
+        segs = round(sum(seg["usage"]["pacing_wait_s"] for seg in segments), 2)
+        bound = wait_tolerance_s(calls, segments)
+        worst = max(worst, abs(lines - segs) / bound if bound else 0.0)
+        assert abs(lines - segs) <= bound + 1e-9
+    assert worst > 0.3  # the bound is not loose by orders of magnitude
 
 
 def test_segments_without_usage_are_not_compared() -> None:

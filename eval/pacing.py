@@ -373,9 +373,9 @@ class Pacer:
         self._window.append((self._clock(), needed))
         self._headers = None
 
-    def budget_stop(self) -> str | None:
-        """Why the next record must not start (None: it may)."""
-        need = REQUESTS_PER_RECORD
+    def budget_stop(self, need: int = REQUESTS_PER_RECORD) -> str | None:
+        """Why the next record must not start (None: it may). `need`: the most requests
+        the record can use (default: an answer and its one retry)."""
         cap = self.limits.max_requests
         if cap is not None and self.requests + need > cap:
             return f"--max-requests {cap} would be exceeded ({self.requests} used)"

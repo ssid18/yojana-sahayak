@@ -419,8 +419,7 @@ def operational_all_attempts(lines: list[dict], segments: list[dict] | None) -> 
         "transport_retries": sum(c.get("transport_retries") or 0 for c in calls),
         "pacing_wait_s": round(sum(row["pacing"]["wait_s"] for row in lines), 2),
     }
-    # Waits are rounded to 0.01 s per call and per line, the segment total only once.
-    tolerance = round(0.005 * (len(calls) + len(lines)), 3)
+    tolerance = wait_tolerance_s(len(calls), segments)
     return {
         "lines": len(lines),
         "superseded": [
@@ -431,6 +430,16 @@ def operational_all_attempts(lines: list[dict], segments: list[dict] | None) -> 
         "totals": totals,
         "segments": compare_segments(totals, segments, tolerance),
     }
+
+
+def wait_tolerance_s(calls: int, segments: list[dict] | None) -> float:
+    """Largest possible difference between the lines' pacing waits and the segments'.
+
+    Each call records its wait rounded to 0.01 s (error <= 0.005 s per call). A line's
+    wait and the line total are sums of those 2-decimal values, so their rounding adds
+    nothing. Each segment records its unrounded total rounded once (<= 0.005 s per
+    segment). So |lines - segments| <= 0.005 * (calls + segments)."""
+    return round(0.005 * (calls + len(segments or [])), 3)
 
 
 def compare_segments(totals: dict, segments: list[dict] | None, wait_tolerance_s: float) -> dict:

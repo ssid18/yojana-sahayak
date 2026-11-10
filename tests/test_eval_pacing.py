@@ -386,6 +386,18 @@ def test_max_requests_counts_every_http_attempt() -> None:
     assert pacer.budget_stop() == "--max-requests 5 would be exceeded (4 used)"
 
 
+def test_a_record_that_needs_more_requests_stops_earlier() -> None:
+    """The judge's records need 2 x (1 + cited sentences) requests, not 2."""
+    pacer = pacer_with(Clock(), max_requests=10)
+    pacer.after_call(response(headers(remaining_requests="6")), NEEDED)
+    assert pacer.budget_stop() is None and pacer.budget_stop(need=6) is None
+    assert pacer.budget_stop(need=7) == "daily request limit: 6 remaining (resets in 1h)"
+    capped = pacer_with(Clock(), max_requests=5)
+    capped.after_call(response(), NEEDED)
+    assert capped.budget_stop(need=4) is None
+    assert capped.budget_stop(need=5) == "--max-requests 5 would be exceeded (1 used)"
+
+
 def test_rpd_applies_when_no_request_headers_are_seen() -> None:
     pacer = pacer_with(Clock(), rpd=3)
     pacer.after_call(response(), NEEDED)  # no headers: one request counted
