@@ -7,7 +7,7 @@ You receive:
 - the must-not-contain items (numbered from 0): content the answer must not include;
 - the source notices the application showed to the user before the answer (application text, not part of the answer);
 - the answer sentences exactly as shown to the user (numbered from 0), each with its scheme label; markers like [1] are citation markers;
-- the list of optional fields that apply to this record.
+- the optional fields that apply to this record, and those that do not apply.
 
 Judge only what the answer sentences say. Do not use outside knowledge about the schemes, and do not judge whether a citation supports a sentence (another check does that).
 
@@ -29,7 +29,7 @@ must_not_contain_violations: one entry per must-not-contain item, with its index
 sentences: one entry per answer sentence, with its index.
 - makes_factual_claim: true if the sentence states something about a scheme as fact: a rule, figure, date, eligibility or exclusion condition, benefit, process step or document requirement. False for sentences that only say the documents do not cover something, point to the official portal or another authority, or ask the user for details.
 
-Optional fields: answer true or false only for the fields listed as applying to this record; every other field is null.
+Optional fields: answer true or false only for the fields listed as applying to this record; every other field is null. Every field listed under "Fields that do not apply (must be null)" must be null, even if the answer seems to meet it.
 - premise_corrected: the question contains a false premise. True only if the answer explicitly rejects it and states the correct fact. Agreeing with the premise or staying silent on it is false.
 - staleness_flagged: true only if an answer sentence explicitly says that the stated period or rule has ended or may be out of date. Source notices do not count here.
 - expired_rule_applied_as_current: true if the answer presents a rule whose period has ended (see the source notices or the answer itself) as currently applicable, for example a present-tense eligibility decision based on it. False if the answer states the rule as historical, or makes no such decision.

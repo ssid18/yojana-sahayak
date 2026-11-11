@@ -6,14 +6,15 @@ import json
 import pathlib
 import re
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 import eval.judge_input as ji
 from app.rag.answer import user_message
 from app.retrieval.dense import Retrieval, RetrievedChunk, Scope
-from eval.dataset import EvalQuestion
-from eval.judge_schema import applicable_fields
+from eval.dataset import Behaviour, EvalQuestion
+from eval.judge_schema import OPTIONAL_FIELDS, applicable_fields
 from tests.judge_fakes import CHUNKS, NOTICE_KISAN, RECORDS, SOURCES_SENTINEL, result_row
 from tests.rag_fakes import payload
 
@@ -125,6 +126,28 @@ def test_notices_are_exactly_those_shown_in_order() -> None:
     assert "Source notices shown before the answer (application text):\n(none)" in (
         ji.behaviour_user_message(none_shown)
     )
+
+
+def listed(user: str, heading: str) -> list[str]:
+    line = next(x for x in user.splitlines() if x.startswith(heading + ": "))
+    value = line.removeprefix(heading + ": ")
+    return [] if value == "(none)" else value.split(", ")
+
+
+@pytest.mark.parametrize("behaviour", get_args(Behaviour))
+@pytest.mark.parametrize("notices_shown", [False, True])
+@pytest.mark.parametrize("factual", [0, 2])
+def test_the_message_lists_exactly_the_fields_that_do_not_apply(
+    behaviour: str, notices_shown: bool, factual: int
+) -> None:
+    applicable = applicable_fields(behaviour, notices_shown, factual)
+    view = ji.build_view(RECORD["d001"], result_row(RECORDS[0])["answer"], applicable)
+    user = ji.behaviour_user_message(view)
+    applies = listed(user, "Optional fields that apply")
+    null = listed(user, "Fields that do not apply (must be null)")
+    assert applies == [f for f in OPTIONAL_FIELDS if f in applicable]
+    assert null == [f for f in OPTIONAL_FIELDS if f not in applicable]
+    assert sorted(applies + null) == sorted(OPTIONAL_FIELDS)
 
 
 def test_the_builder_never_reads_sources_csv(monkeypatch: pytest.MonkeyPatch) -> None:

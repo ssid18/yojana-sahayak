@@ -24,6 +24,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 from app.retrieval.schemes import SCHEME_LABELS
+from eval.judge_schema import OPTIONAL_FIELDS
 from ingestion.sources import SCHEME_NAMES
 
 PROMPT_DIR = Path(__file__).resolve().parent / "prompts"
@@ -157,6 +158,7 @@ def shown_sentence(s: ViewSentence) -> str:
 
 def behaviour_user_message(view: JudgeView) -> str:
     optional = [f for f in view.applicable if f != "abstention_classification"]
+    null = [f for f in OPTIONAL_FIELDS if f not in view.applicable]
     abstention = "applies" if "abstention_classification" in view.applicable else "not applicable"
     sentences = "\n".join(
         f"[{s.index}] (scheme label: {s.scheme_id or 'none'}) {shown_sentence(s)}"
@@ -173,6 +175,7 @@ def behaviour_user_message(view: JudgeView) -> str:
         f"Source notices shown before the answer (application text):\n{notices}\n\n"
         f"Answer sentences:\n{sentences}\n\n"
         f"Optional fields that apply: {', '.join(optional) or '(none)'}\n"
+        f"Fields that do not apply (must be null): {', '.join(null) or '(none)'}\n"
         f"abstention_classification: {abstention}"
     )
 
