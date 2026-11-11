@@ -251,3 +251,51 @@ Where it differs from §4–§6 above, this section applies.
   fingerprint, compared per label type; reported, not gated.
 - **Discarded model output** (d016 and d098 for H2b; d058 and d086 for H6) is read by a
   person only. It is never judge input and never a metric.
+
+## 9. Amendment, 2026-11-11 (after the judge pilots, before the full judge run)
+Made after three five-record judge pilots on the dev answer run `20261108T114717Z_dev_full`
+(records d054, d002, d019, d090, d017) and before the full judge run. It changes no §2
+pass criterion. Where it differs from §8, this section applies.
+
+- **What the pilots showed.** The judge's `makes_factual_claim` is not reliable for
+  sentences that only say the documents do not cover something:
+  - pilot `20261111T090103Z_dev_judge` (`makes_factual_claim` true/false, with the rule
+    and one example of each case in the prompt): all 19 answer sentences were labelled
+    factual, including the three the answer pipeline marked non-factual (d002 S2, d019 S1,
+    d090 S2);
+  - pilot `20261111T095408Z_dev_judge` (a categorical `sentence_type`, `scheme_fact`,
+    `not_covered` or `referral_or_question`, with code deriving the boolean): d019 S1 and
+    d090 S2 were typed `not_covered`, but d002 S2 ("The cited document does not establish
+    the current rule and the user should verify current requirements on the scheme's
+    official portal.") was typed `scheme_fact`.
+
+  Every other pilot check passed in both: no `judge_error`, at most 3 retries, no
+  `finish_reason=length`, at most 3,500 completion tokens, tokens within 40% of the
+  estimate, no isolation leak, redaction clean, every label present.
+- **Judge output.** The behaviour call keeps `sentences[{index, makes_factual_claim}]`
+  (§8c), stored as returned. It is diagnostic only: no metric, pass rule, check, verdict
+  or agreement figure uses it.
+- **Factual sentence.** Wherever §2, §4 and §8a refer to a factual sentence (citation
+  integrity in the behaviour pass, the `answer_limited` rule, the secondary strict pass,
+  citation precision over Q and the separate non-factual table, and the H3 table), it
+  means a sentence the answer pipeline itself marked factual in its final answer
+  (`is_factual` in the answer run). The judge never sees that flag (§8b).
+- **§6 agreement** (replaces the required types in §8d). People do not label
+  `makes_factual_claim`, and it is not compared. Required types: `key_fact`,
+  `key_fact_sentences`, `sentence_support`, `citation_support`. The supplementary types
+  are unchanged.
+- **judge_v1** is frozen from pilot `20261111T090103Z_dev_judge` (commit `db73f54`), with
+  the settings in §8c:
+  - behaviour prompt SHA-256
+    `8029eae2bf3373f97178f74cbe68e947781126cd95ecc7cbe17e46f9d27cedbd`, schema
+    `58403bdd4f3c524afc765bcc542e1ba4a46d2cfb20addacb633565abd36b650a`;
+  - citation prompt SHA-256
+    `0faf345d78eeba316287ec7d16e7ca8edb7f6f473a0466f49914550398a85e02`, schema
+    `41ce6660bd509b46d26e73ec9a4baf94239f9543ba93decaa55bd33a4626fc0c`.
+
+  That pilot's 23 inputs rebuild byte for byte from the code used for the full run. Any
+  later change to a judge prompt, schema or setting needs a new pilot.
+- **Run handling** (recorded here; not a scoring change). A provider 400 with the code
+  `json_validate_failed` (the output failed the strict schema) is an invalid output: one
+  retry with feedback, then `judge_error`. Any other 400 stops the run. The run also
+  stops once 4 records (more than 5% of the 77 answered records) have a `judge_error`.

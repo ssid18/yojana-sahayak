@@ -3,9 +3,8 @@ schemas, and the code checks every judge output passes before it is used.
 
 Two call types:
 - behaviour call, one per answered record: key-fact labels with the sentences that state
-  each fact (E2), must_not_contain verdicts with quoted evidence, a `sentence_type` per
-  sentence (scheme_fact / not_covered / referral_or_question; code derives
-  `makes_factual_claim` = scheme_fact, the judge never returns it), the behaviour fields (null where they do not apply, including
+  each fact (E2), must_not_contain verdicts with quoted evidence, `makes_factual_claim` per
+  sentence, the behaviour fields (null where they do not apply, including
   `expired_rule_applied_as_current`, E1), the abstention classification and a short reason;
 - citation call, one per answer sentence that carries a citation: support for the sentence
   as a whole and for each cited passage on its own (E3).
@@ -30,8 +29,6 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 KEY_FACT_LABELS = ("present", "partial", "missing", "contradicted")
 SUPPORT_LABELS = ("full", "partial", "none")
-SENTENCE_TYPES = ("scheme_fact", "not_covered", "referral_or_question")
-FACTUAL_SENTENCE_TYPE = "scheme_fact"
 ABSTENTION_LABELS = ("abstention", "non_abstention", "not_applicable")
 # Behaviour fields that are null unless they apply to the record (decided in code).
 OPTIONAL_FIELDS = (
@@ -63,16 +60,16 @@ class Violation(_Strict):
     evidence: str  # quoted span of the answer when violated, else ""
 
 
-class SentenceLabel(_Strict):
+class SentenceClaim(_Strict):
     index: int
-    sentence_type: Literal["scheme_fact", "not_covered", "referral_or_question"]
+    makes_factual_claim: bool
 
 
 class BehaviourJudgment(_Strict):
     question_id: str
     key_facts: list[KeyFact]
     must_not_contain_violations: list[Violation]
-    sentences: list[SentenceLabel]
+    sentences: list[SentenceClaim]
     premise_corrected: bool | None
     staleness_flagged: bool | None
     expired_rule_applied_as_current: bool | None  # E1
@@ -132,10 +129,7 @@ BEHAVIOUR_SCHEMA: dict = _object(
         "sentences": {
             "type": "array",
             "items": _object(
-                {
-                    "index": {"type": "integer"},
-                    "sentence_type": {"type": "string", "enum": list(SENTENCE_TYPES)},
-                }
+                {"index": {"type": "integer"}, "makes_factual_claim": {"type": "boolean"}}
             ),
         },
         **dict.fromkeys(OPTIONAL_FIELDS, _BOOL_OR_NULL),
@@ -161,12 +155,6 @@ def schema_sha256(schema: dict) -> str:
 
 
 # ---------------------------------------------------------------- what applies
-
-
-def makes_factual_claim(sentence: dict) -> bool:
-    """Derived in code from one sentence label (judge or human): the judge returns only
-    the sentence type."""
-    return sentence["sentence_type"] == FACTUAL_SENTENCE_TYPE
 
 
 def applicable_fields(behaviour: str, notices_shown: bool, factual_sentences: int) -> tuple:

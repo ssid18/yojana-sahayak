@@ -70,7 +70,7 @@ def labelled_false(indices: set[int]):  # noqa: ANN201
         out = default_behaviour(json.loads(request.content)["messages"][1]["content"])
         for s in out["sentences"]:
             if s["index"] in indices:
-                s["sentence_type"] = "not_covered"
+                s["makes_factual_claim"] = False
         return ok(json.dumps(out))
 
     return respond
@@ -88,34 +88,27 @@ def test_the_report_goes_into_the_judge_run_folder_with_a_complete_table(jenv: d
     assert g["isolation"]["passed"] and g["isolation"]["inputs"] == 14
     assert g["redaction"]["passed"] and g["retries"]["total"] == 0
     assert g["no_judge_error_or_stopping_400"]["passed"]
-    # the fake judge labels every sentence factual: both pure "not covered" sentences fail
-    nc = g["not_covered_sentences"]
-    assert [(x["id"], x["sentence_index"]) for x in nc["mislabelled"]] == [
+    # the fake judge labels every sentence factual: reported as a diagnostic, not a gate
+    assert "not_covered_sentences" not in g
+    nc = data["not_covered_diagnostic"]
+    assert [(x["id"], x["sentence_index"]) for x in nc["labelled_factual"]] == [
         ("d001", 1),
         ("d003", 0),
     ]
-    assert code == 1 and not data["passed"]
+    assert code == 0 and data["passed"]
+    assert "## Not-covered sentences (diagnostic, not a gate)" in text
+    assert "| makes_factual_claim (judge, diagnostic) |" in text
     for line in ("| S1 | PM-KISAN: The documents do not cover the current rule. [1] |",):
         assert line in text
     assert "| KF1 | Members get 600 coins | present | S0 |" in text
-    assert "| Sentence type | makes_factual_claim (derived) |" in text
-    assert (
-        "| S1 | PM-KISAN: The documents do not cover the current rule. [1] | false | yes "
-        "| scheme_fact | true |"
-    ) in text
-    assert nc["mislabelled"][0]["sentence_type"] == "scheme_fact"
 
 
-def test_every_gate_passes_when_not_covered_sentences_are_non_factual(jenv: dict) -> None:
+def test_tokens_are_compared_with_the_planned_estimate(jenv: dict) -> None:
     server = jenv["server"]
     server.script[("d001", "behaviour", None)] = [labelled_false({1})]
     server.script[("d003", "behaviour", None)] = [labelled_false({0})]
-    code, data, text = report(jenv, judge(jenv))
-    assert "| not_covered | false |" in text
-    pure = data["gates"]["not_covered_sentences"]["pure"]
-    assert [(x["sentence_type"], x["makes_factual_claim"]) for x in pure] == [
-        ("not_covered", False)
-    ] * 2
+    code, data, _ = report(jenv, judge(jenv))
+    assert data["not_covered_diagnostic"]["labelled_factual"] == []
     tokens = data["gates"]["tokens_vs_estimate"]
     assert tokens["combined"]["actual"] == 14 * 1600  # 14 calls of 1,200 + 400 tokens
     assert tokens["by_type"]["behaviour"]["calls"] == 6

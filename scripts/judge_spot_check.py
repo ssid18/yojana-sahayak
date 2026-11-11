@@ -9,7 +9,7 @@ Labelling shows exactly what the judge saw: the messages in the judge run's inpu
 checked against their recorded sha256 and against messages rebuilt from the answer run
 and the dataset. It never opens judgments.jsonl or the summaries, and it does not say why
 a record was sampled. You give the same labels the judge gives (key facts and the
-sentences stating them, must_not_contain, sentence types, the optional fields that
+sentences stating them, must_not_contain, the optional fields that
 apply, sentence and per-citation support); each answer passes the judge's own checks.
 
 - default: the §6 sample (keyed on the answer run id) plus any judge errors, written to
@@ -72,7 +72,6 @@ from eval.run_judge import (  # noqa: E402
 
 KEY_FACT_KEYS = {"p": "present", "pa": "partial", "m": "missing", "c": "contradicted"}
 SUPPORT_KEYS = {"f": "full", "p": "partial", "n": "none"}
-SENTENCE_TYPE_KEYS = {"f": "scheme_fact", "c": "not_covered", "r": "referral_or_question"}
 
 Ask = Callable[[str], str]
 Show = Callable[[str], None]
@@ -156,23 +155,10 @@ def label_behaviour(view: object, ask: Ask, show: Show) -> dict:
             violated = _yes_no(ask, "  violated?")
             evidence = ask("  exact quote from the answer: ") if violated else ""
             violations.append({"index": i, "violated": violated, "evidence": evidence})
-        claims = [
-            {
-                "index": s.index,
-                "sentence_type": _choice(
-                    ask,
-                    f"Sentence [{s.index}] type (f = scheme_fact, c = not_covered, "
-                    "r = referral_or_question)",
-                    SENTENCE_TYPE_KEYS,
-                ),
-            }
-            for s in view.sentences
-        ]
         out = {
             "question_id": view.question_id,
             "key_facts": key_facts,
             "must_not_contain_violations": violations,
-            "sentences": claims,
             **{
                 f: (_yes_no(ask, f"{f}?") if f in view.applicable else None)
                 for f in OPTIONAL_FIELDS
@@ -186,8 +172,11 @@ def label_behaviour(view: object, ask: Ask, show: Show) -> dict:
             ),
             "reason": "",
         }
+        # People do not label makes_factual_claim (diagnostic only, SCORING §9): a
+        # placeholder, never stored, lets the judge's other checks run unchanged.
+        placeholder = [{"index": s.index, "makes_factual_claim": True} for s in view.sentences]
         problems = check_behaviour(
-            BehaviourJudgment.model_validate(out),
+            BehaviourJudgment.model_validate(out | {"sentences": placeholder}),
             question_id=view.question_id,
             key_facts=len(view.key_facts),
             must_not_contain=len(view.must_not_contain),

@@ -57,7 +57,6 @@ def same_as_judge(prompt: str) -> str:
         ("label (present", "p"),
         ("stated in sentences", "0"),
         ("violated?", "n"),
-        ("type (f = scheme_fact", "f"),
         ("expired_rule_applied_as_current?", "n"),
         ("?", "y"),  # premise_corrected, staleness_flagged, per_scheme_separated
         ("abstention_classification", "n"),
@@ -116,6 +115,7 @@ def test_labels_are_written_outside_the_judge_folder_and_resume(judged: dict) ->
     assert entry["labeller"] == "SS" and entry["input_sha256"]["behaviour"]
     assert entry["behaviour"]["key_facts"][0] == {"index": 0, "label": "present", "sentences": [0]}
     assert list(entry["citations"]) == ["0"]
+    assert "sentences" not in entry["behaviour"]  # makes_factual_claim is not labelled
     assert label(judged) == []  # nothing left to label
 
 
@@ -212,3 +212,14 @@ def test_the_discarded_review_reads_only_its_four_records(tmp_path: Path) -> Non
         ("d086", "H6", "nothing_to_work_with"),
     ]
     assert not [p for p in out.iterdir() if "judge" in p.name]
+
+
+def test_people_are_not_asked_whether_a_sentence_makes_a_factual_claim(judged: dict) -> None:
+    asked: list[str] = []
+
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        return same_as_judge(prompt)
+
+    label(judged, ask=ask)
+    assert asked and not any("factual" in p.lower() for p in asked)

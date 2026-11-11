@@ -78,3 +78,14 @@ Known before judging: romanised records without gold in context (d025, d055, d05
 d086) already have 3 code-decided failures (d055, d058, d086: abstentions on answerable
 records). The with-gold romanised group (d023, d024, d026, d056, d057) and the English
 comparison depend on the judge.
+
+### 2026-11-11: H3 judge evidence (before the full judge run)
+
+The judge's `makes_factual_claim` is no longer part of H3's evidence. The five-record
+judge pilots showed it is not reliable on "not covered" sentences: in pilot
+`20261111T090103Z_dev_judge` all three sentences the answer pipeline marked non-factual
+(d002 S2, d019 S1, d090 S2) were labelled factual, and with a categorical sentence type
+(pilot `20261111T095408Z_dev_judge`) d002 S2 was still typed as scheme content. The H3
+table lists the cited sentences the answer pipeline marked non-factual, with the judge's
+sentence-level and per-citation support labels; the status is decided by code, as
+before. The block above is unchanged.

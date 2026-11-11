@@ -13,7 +13,6 @@ import json
 from pathlib import Path
 
 from eval.dataset import EVAL_DIR
-from eval.judge_schema import makes_factual_claim
 from eval.judge_scoring import ABSTAIN, RecordFacts, headline
 
 HYPOTHESES_PATH = EVAL_DIR / "HYPOTHESES.md"
@@ -277,12 +276,13 @@ def h2b_evidence(facts: dict[str, RecordFacts], rows: dict[str, dict], review: d
 
 
 def h3_evidence(lines: dict[str, dict], facts: dict[str, RecordFacts], precision: dict) -> dict:
-    """Non-factual ("not covered") sentences that carry citations."""
+    """Non-factual ("not covered") sentences that carry citations. Non-factual is the
+    answer pipeline's own flag; the judge's makes_factual_claim is diagnostic only and not
+    used here (SCORING §9)."""
     rows = []
     for rid, f in facts.items():
         if f.answer_status != "answered":
             continue
-        out = _judged(lines, rid)
         calls = {c["sentence_index"]: c for c in (lines.get(rid) or {}).get("citation_calls") or []}
         for i, (factual, cited) in enumerate(zip(f.factual, f.chunk_ids, strict=True)):
             if factual or not cited:
@@ -293,10 +293,7 @@ def h3_evidence(lines: dict[str, dict], facts: dict[str, RecordFacts], precision
                     "id": rid,
                     "sentence": i,
                     "citations": len(cited),
-                    "sentence_type": out["sentences"][i]["sentence_type"] if out else None,
-                    "makes_factual_claim": (  # derived from the judge's sentence type
-                        makes_factual_claim(out["sentences"][i]) if out else None
-                    ),
+                    "pipeline_factual": factual,
                     "support": (
                         call["output"]["support"] if call and call["outcome"] == "valid" else None
                     ),

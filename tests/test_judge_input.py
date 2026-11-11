@@ -247,33 +247,27 @@ def test_the_prompts_exist_and_are_versioned() -> None:
     assert "contradicts none" in ji.load_prompt("citation")
 
 
-SENTENCE_TYPE_TEXT = (
-    "- sentence_type: what the answer sentence itself says. Decide from the sentence alone: "
-    "not from the expected key facts, and not from any passage it cites.",
-    '  - "scheme_fact": the sentence states scheme content as fact',
-    'A sentence that also states scheme content is "scheme_fact", even if it also says the '
-    "documents do not cover something.",
-    'Example: "Scheme A: Each member gets a blue card, but the documents do not cover how to '
-    'replace a lost card." → "scheme_fact".',
-    '  - "not_covered": the sentence only describes what the documents or sources cover or do '
-    "not cover, and states no scheme content.",
-    "or states an expected key fact that is itself a coverage limitation",
+NOT_COVERED_RULE = (
+    "A sentence that only says the documents or sources do not cover something makes no "
+    "factual claim about the scheme"
+)
+NOT_COVERED_EXAMPLE = (
     "Example: \"Scheme A: The available documents for this scheme do not cover the helpline's "
-    'opening hours." → "not_covered".',
-    '  - "referral_or_question": the sentence only points the user to the official portal or '
-    "another authority, or asks the user for details, and states no scheme content.",
-    'Example: "Scheme A: Please check the official portal for the current list." → '
-    '"referral_or_question".',
+    'opening hours." → false.'
+)
+MIXED_RULE = "A sentence that also states scheme content makes a factual claim: true."
+MIXED_EXAMPLE = (
+    'Example: "Scheme A: Each member gets a blue card, but the documents do not cover how to '
+    'replace a lost card." → true.'
 )
 
 
-def test_the_behaviour_message_defines_the_three_sentence_types_with_examples() -> None:
+def test_the_behaviour_message_carries_both_not_covered_examples() -> None:
     system, user = ji.behaviour_messages(view_of("d001"), ji.load_prompt("behaviour"))
     text = system["content"]
-    for part in SENTENCE_TYPE_TEXT:
-        assert part in text, part
-    assert "makes_factual_claim" not in text  # the judge returns the type; code derives it
-    # the types sit under the sentences entry, before the optional fields
-    assert text.index("sentences: one entry per answer sentence") < text.index("sentence_type:")
-    assert text.index('"referral_or_question".') < text.index("Optional fields:")
+    for part in (NOT_COVERED_RULE, NOT_COVERED_EXAMPLE, MIXED_RULE, MIXED_EXAMPLE):
+        assert part in text
+    # the examples sit under makes_factual_claim, before the optional fields
+    assert text.index("makes_factual_claim:") < text.index(NOT_COVERED_EXAMPLE)
+    assert text.index(MIXED_EXAMPLE) < text.index("Optional fields:")
     assert "opening hours" not in user["content"]  # examples are in the prompt only

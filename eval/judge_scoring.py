@@ -23,19 +23,18 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from eval.judge_schema import makes_factual_claim
-
 JUDGE_ERROR = "judge_error"
 VALID = "valid"
 FOLLOW_UP, ABSTAIN = "follow_up", "abstain"
 AGREEMENT_THRESHOLD = 0.90
 MIN_N = 10  # a label type with fewer items cannot show 90% agreement reliably
+# The judge's makes_factual_claim is diagnostic only (SCORING §9): it is not compared, and
+# "factual sentence" everywhere means the answer pipeline's own final flag.
 REQUIRED_TYPES = (
     "key_fact",
-    "makes_factual_claim",
+    "key_fact_sentences",
     "sentence_support",
     "citation_support",
-    "key_fact_sentences",
 )
 SUPPLEMENTARY_TYPES = (
     "must_not_contain",
@@ -455,8 +454,6 @@ def label_items(record_id: str, behaviour: dict | None, citations: dict[int, dic
                 k["label"],
                 tuple(sorted(k["sentences"])),
             )
-        for s in behaviour["sentences"]:
-            items["makes_factual_claim"][(record_id, s["index"])] = makes_factual_claim(s)
         for v in behaviour["must_not_contain_violations"]:
             items["must_not_contain"][(record_id, v["index"])] = v["violated"]
         for field in (

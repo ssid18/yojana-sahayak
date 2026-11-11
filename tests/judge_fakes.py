@@ -383,7 +383,7 @@ def default_behaviour(user: str) -> dict:
         "must_not_contain_violations": [
             {"index": i, "violated": False, "evidence": ""} for i in range(len(items))
         ],
-        "sentences": [{"index": i, "sentence_type": "scheme_fact"} for i in range(len(sentences))],
+        "sentences": [{"index": i, "makes_factual_claim": True} for i in range(len(sentences))],
         **{k: (v if k in applies else None) for k, v in values.items()},
         "abstention_classification": (
             "non_abstention" if "abstention_classification: applies" in user else "not_applicable"
