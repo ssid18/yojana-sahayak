@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 from eval.dataset import EVAL_DIR
+from eval.judge_schema import makes_factual_claim
 from eval.judge_scoring import ABSTAIN, RecordFacts, headline
 
 HYPOTHESES_PATH = EVAL_DIR / "HYPOTHESES.md"
@@ -292,8 +293,9 @@ def h3_evidence(lines: dict[str, dict], facts: dict[str, RecordFacts], precision
                     "id": rid,
                     "sentence": i,
                     "citations": len(cited),
-                    "makes_factual_claim": (
-                        out["sentences"][i]["makes_factual_claim"] if out else None
+                    "sentence_type": out["sentences"][i]["sentence_type"] if out else None,
+                    "makes_factual_claim": (  # derived from the judge's sentence type
+                        makes_factual_claim(out["sentences"][i]) if out else None
                     ),
                     "support": (
                         call["output"]["support"] if call and call["outcome"] == "valid" else None

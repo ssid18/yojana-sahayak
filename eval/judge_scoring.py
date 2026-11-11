@@ -23,6 +23,8 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
+from eval.judge_schema import makes_factual_claim
+
 JUDGE_ERROR = "judge_error"
 VALID = "valid"
 FOLLOW_UP, ABSTAIN = "follow_up", "abstain"
@@ -454,7 +456,7 @@ def label_items(record_id: str, behaviour: dict | None, citations: dict[int, dic
                 tuple(sorted(k["sentences"])),
             )
         for s in behaviour["sentences"]:
-            items["makes_factual_claim"][(record_id, s["index"])] = s["makes_factual_claim"]
+            items["makes_factual_claim"][(record_id, s["index"])] = makes_factual_claim(s)
         for v in behaviour["must_not_contain_violations"]:
             items["must_not_contain"][(record_id, v["index"])] = v["violated"]
         for field in (

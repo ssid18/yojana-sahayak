@@ -19,10 +19,11 @@ Gates (all must pass, and the table must be complete; exit 0 only then):
   pattern in the run folder or the given console captures (hits are reported by file
   and kind, never by value);
 - every pure "not covered" sentence (it only says the documents do not cover something,
-  and the pipeline marked it non-factual) is labelled makes_factual_claim=false.
+  and the pipeline marked it non-factual) gets a sentence type other than scheme_fact.
 
 The table puts every judge label beside the answer sentence it applies to (record-level
-labels apply to the whole answer); completeness is checked against the dataset and the
+labels apply to the whole answer), with the sentence type and the makes_factual_claim
+value code derives from it; completeness is checked against the dataset and the
 answer run, then again on the rendered table.
 """
 
@@ -41,7 +42,7 @@ from eval.judge_input import (
     load_prompt,
     messages_sha256,
 )
-from eval.judge_schema import OPTIONAL_FIELDS
+from eval.judge_schema import FACTUAL_SENTENCE_TYPE, OPTIONAL_FIELDS, makes_factual_claim
 from eval.run_eval import REPORTS_DIR, RUN_ID, RunError, load_results, say
 from eval.run_judge import (
     INPUTS,
@@ -65,7 +66,8 @@ PLANNED_PER_CALL = {
     "citation": {"prompt": 235_000 / 179, "completion": 80_000 / 179},
 }
 NOT_COVERED = re.compile(
-    r"\b(?:do|does|did)\s+not\s+(?:cover|contain|mention|specify|include|address|provide)\b"
+    r"\b(?:do|does|did)\s+not\s+"
+    r"(?:cover|contain|mention|specify|include|address|provide|establish)\b"
     r"|\bnot\s+covered\b",
     re.IGNORECASE,
 )
@@ -307,15 +309,19 @@ def gate_not_covered(answer: object, lines: dict[str, dict]) -> dict:
     for rid, line in lines.items():
         if line.get("status") != "judged" or line["behaviour_call"]["outcome"] != "valid":
             continue
-        labels = {
-            s["index"]: s["makes_factual_claim"]
-            for s in line["behaviour_call"]["output"]["sentences"]
-        }
+        labels = {s["index"]: s for s in line["behaviour_call"]["output"]["sentences"]}
         for i, s in enumerate(answer.rows[rid]["answer"]["sentences"]):
-            where = {"id": rid, "sentence_index": i, "text": s["text"], "label": labels.get(i)}
+            label = labels.get(i)
+            where = {
+                "id": rid,
+                "sentence_index": i,
+                "text": s["text"],
+                "sentence_type": label["sentence_type"] if label else None,
+                "makes_factual_claim": makes_factual_claim(label) if label else None,
+            }
             if pure_not_covered(s["text"], s["is_factual"]):
                 pure.append(where)
-                if labels.get(i) is not False:
+                if where["sentence_type"] in (None, FACTUAL_SENTENCE_TYPE):
                     wrong.append(where)
             elif NOT_COVERED.search(s["text"]):
                 review.append(where | {"pipeline_factual": s["is_factual"]})
@@ -360,7 +366,7 @@ def record_table(rid: str, line: dict | None, row: dict, record: object) -> tupl
         return out, expected
     b = line["behaviour_call"]
     o = b["output"] or {}
-    by_index = {s["index"]: s["makes_factual_claim"] for s in o.get("sentences") or []}
+    by_index = {s["index"]: s for s in o.get("sentences") or []}
     cites = {c["sentence_index"]: c for c in line["citation_calls"]}
     stated: dict[int, list[str]] = {}
     for kf in o.get("key_facts") or []:
@@ -373,9 +379,9 @@ def record_table(rid: str, line: dict | None, row: dict, record: object) -> tupl
         f"Source notices shown: {len(shown_notices)}",
         "",
         "| Row | Answer sentence (as shown) | Pipeline factual | Not covered (pure) "
-        "| makes_factual_claim | Key facts stated | Sentence support | Pair support "
-        "| Citation attempts |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Sentence type | makes_factual_claim (derived) | Key facts stated "
+        "| Sentence support | Pair support | Citation attempts |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for i, s in enumerate(sentences):
         c = cites.get(i)
@@ -387,10 +393,13 @@ def record_table(rid: str, line: dict | None, row: dict, record: object) -> tupl
             support = c["output"]["support"]
             pairs = ", ".join(f"{p['chunk_id']}: {p['support']}" for p in c["output"]["citations"])
             tries = str(len(c["attempts"]))
+        label = by_index.get(i)
+        kind = label["sentence_type"] if label else "missing"
+        derived = _cell(makes_factual_claim(label)) if label else "missing"
         out.append(
             f"| S{i} | {_cell(_shown(s))} | {_cell(s['is_factual'])} | "
             f"{'yes' if pure_not_covered(s['text'], s['is_factual']) else ''} | "
-            f"{_cell(by_index.get(i, 'missing'))} | {_cell('; '.join(stated.get(i, [])))} | "
+            f"{kind} | {derived} | {_cell('; '.join(stated.get(i, [])))} | "
             f"{_cell(support)} | {_cell(pairs)} | {tries} |"
         )
     expected["S"] = len(sentences)
@@ -619,13 +628,14 @@ def render(report: dict, table: str) -> str:
     ] or ["- none"]
     out += ["", "## Not-covered sentences", ""]
     out += [
-        f"- pure: {x['id']} S{x['sentence_index']} makes_factual_claim={_cell(x['label'])}: "
+        f"- pure: {x['id']} S{x['sentence_index']} sentence_type={_cell(x['sentence_type'])} "
+        f"(makes_factual_claim={_cell(x['makes_factual_claim'])}): "
         f"{_cell(x['text'])}"
         for x in nc["pure"]
     ] or ["- pure: none"]
     out += [
         f"- mentions, not pure (stay factual if they state scheme content): {x['id']} "
-        f"S{x['sentence_index']} makes_factual_claim={_cell(x['label'])}, pipeline factual "
+        f"S{x['sentence_index']} sentence_type={_cell(x['sentence_type'])}, pipeline factual "
         f"{_cell(x['pipeline_factual'])}: {_cell(x['text'])}"
         for x in nc["not_pure_mentions"]
     ]

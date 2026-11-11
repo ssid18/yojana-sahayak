@@ -70,7 +70,7 @@ def labelled_false(indices: set[int]):  # noqa: ANN201
         out = default_behaviour(json.loads(request.content)["messages"][1]["content"])
         for s in out["sentences"]:
             if s["index"] in indices:
-                s["makes_factual_claim"] = False
+                s["sentence_type"] = "not_covered"
         return ok(json.dumps(out))
 
     return respond
@@ -98,13 +98,24 @@ def test_the_report_goes_into_the_judge_run_folder_with_a_complete_table(jenv: d
     for line in ("| S1 | PM-KISAN: The documents do not cover the current rule. [1] |",):
         assert line in text
     assert "| KF1 | Members get 600 coins | present | S0 |" in text
+    assert "| Sentence type | makes_factual_claim (derived) |" in text
+    assert (
+        "| S1 | PM-KISAN: The documents do not cover the current rule. [1] | false | yes "
+        "| scheme_fact | true |"
+    ) in text
+    assert nc["mislabelled"][0]["sentence_type"] == "scheme_fact"
 
 
 def test_every_gate_passes_when_not_covered_sentences_are_non_factual(jenv: dict) -> None:
     server = jenv["server"]
     server.script[("d001", "behaviour", None)] = [labelled_false({1})]
     server.script[("d003", "behaviour", None)] = [labelled_false({0})]
-    code, data, _ = report(jenv, judge(jenv))
+    code, data, text = report(jenv, judge(jenv))
+    assert "| not_covered | false |" in text
+    pure = data["gates"]["not_covered_sentences"]["pure"]
+    assert [(x["sentence_type"], x["makes_factual_claim"]) for x in pure] == [
+        ("not_covered", False)
+    ] * 2
     tokens = data["gates"]["tokens_vs_estimate"]
     assert tokens["combined"]["actual"] == 14 * 1600  # 14 calls of 1,200 + 400 tokens
     assert tokens["by_type"]["behaviour"]["calls"] == 6

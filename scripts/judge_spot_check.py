@@ -9,7 +9,7 @@ Labelling shows exactly what the judge saw: the messages in the judge run's inpu
 checked against their recorded sha256 and against messages rebuilt from the answer run
 and the dataset. It never opens judgments.jsonl or the summaries, and it does not say why
 a record was sampled. You give the same labels the judge gives (key facts and the
-sentences stating them, must_not_contain, factual claims, the optional fields that
+sentences stating them, must_not_contain, sentence types, the optional fields that
 apply, sentence and per-citation support); each answer passes the judge's own checks.
 
 - default: the §6 sample (keyed on the answer run id) plus any judge errors, written to
@@ -72,6 +72,7 @@ from eval.run_judge import (  # noqa: E402
 
 KEY_FACT_KEYS = {"p": "present", "pa": "partial", "m": "missing", "c": "contradicted"}
 SUPPORT_KEYS = {"f": "full", "p": "partial", "n": "none"}
+SENTENCE_TYPE_KEYS = {"f": "scheme_fact", "c": "not_covered", "r": "referral_or_question"}
 
 Ask = Callable[[str], str]
 Show = Callable[[str], None]
@@ -158,7 +159,12 @@ def label_behaviour(view: object, ask: Ask, show: Show) -> dict:
         claims = [
             {
                 "index": s.index,
-                "makes_factual_claim": _yes_no(ask, f"Sentence [{s.index}] makes a factual claim?"),
+                "sentence_type": _choice(
+                    ask,
+                    f"Sentence [{s.index}] type (f = scheme_fact, c = not_covered, "
+                    "r = referral_or_question)",
+                    SENTENCE_TYPE_KEYS,
+                ),
             }
             for s in view.sentences
         ]

@@ -9,12 +9,14 @@ from eval.judge_schema import (
     BEHAVIOUR_SCHEMA,
     CITATION_SCHEMA,
     OPTIONAL_FIELDS,
+    SENTENCE_TYPES,
     BehaviourJudgment,
     CitationJudgment,
     applicable_fields,
     check_behaviour,
     check_citation,
     feedback,
+    makes_factual_claim,
     parse,
     schema_sha256,
 )
@@ -66,8 +68,8 @@ def behaviour(**kw) -> BehaviourJudgment:  # noqa: ANN003
         "key_facts": [{"index": 0, "label": "present", "sentences": [0]}],
         "must_not_contain_violations": [{"index": 0, "violated": False, "evidence": ""}],
         "sentences": [
-            {"index": 0, "makes_factual_claim": True},
-            {"index": 1, "makes_factual_claim": True},
+            {"index": 0, "sentence_type": "scheme_fact"},
+            {"index": 1, "sentence_type": "scheme_fact"},
         ],
         "premise_corrected": None,
         "staleness_flagged": None,
@@ -103,7 +105,7 @@ def test_a_complete_correct_output_passes() -> None:
         ({"key_facts": [{"index": 1, "label": "present", "sentences": [0]}]}, "completeness"),
         ({"key_facts": [{"index": 0, "label": "present", "sentences": [5]}]}, "completeness"),
         ({"must_not_contain_violations": []}, "completeness"),
-        ({"sentences": [{"index": 0, "makes_factual_claim": True}]}, "completeness"),
+        ({"sentences": [{"index": 0, "sentence_type": "scheme_fact"}]}, "completeness"),
         ({"reason": "x" * 301}, "length"),
         ({"premise_corrected": True}, "applicability"),  # does not apply: must be null
         ({"abstention_classification": "abstention"}, "applicability"),
@@ -229,3 +231,17 @@ def test_unparseable_output_is_a_format_problem_and_feedback_lists_problems() ->
     assert out is None and found[0].kind == "format"
     text = feedback(found)
     assert text.startswith("Your previous output was rejected") and "valid JSON" in text
+
+
+def test_the_judge_returns_a_sentence_type_and_code_derives_the_boolean() -> None:
+    item = BEHAVIOUR_SCHEMA["properties"]["sentences"]["items"]
+    assert list(item["properties"]) == ["index", "sentence_type"]
+    assert item["properties"]["sentence_type"]["enum"] == list(SENTENCE_TYPES)
+    assert SENTENCE_TYPES == ("scheme_fact", "not_covered", "referral_or_question")
+    derived = [makes_factual_claim({"index": 0, "sentence_type": t}) for t in SENTENCE_TYPES]
+    assert derived == [True, False, False]
+    # the judge never returns the boolean: the old field is a format problem
+    old = behaviour().model_dump(mode="json")
+    old["sentences"] = [{"index": 0, "makes_factual_claim": True}] * 2
+    out, found = parse(json.dumps(old), BehaviourJudgment)
+    assert out is None and [p.kind for p in found] == ["format"]

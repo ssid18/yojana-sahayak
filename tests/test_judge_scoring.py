@@ -3,7 +3,7 @@
 
 import pytest
 
-from eval.hypotheses import h5_verdict, h6_verdict, preregistered
+from eval.hypotheses import h3_evidence, h5_verdict, h6_verdict, preregistered
 from eval.judge_scoring import (
     LABEL_TYPES,
     REQUIRED_TYPES,
@@ -68,7 +68,7 @@ def bcall(key_facts=(("present", [0]),), violations=(), sentences=1, **fields) -
             {"index": i, "violated": v, "evidence": "x" if v else ""}
             for i, v in enumerate(violations)
         ],
-        "sentences": [{"index": i, "makes_factual_claim": True} for i in range(sentences)],
+        "sentences": [{"index": i, "sentence_type": "scheme_fact"} for i in range(sentences)],
         "premise_corrected": None,
         "staleness_flagged": None,
         "expired_rule_applied_as_current": None,
@@ -614,3 +614,51 @@ def test_preregistered_rules_are_quoted_verbatim() -> None:
     assert rules["H5"]["rule"].endswith("more often than the rest")
     assert rules["H6"]["rule"].endswith("n = 10: directional only")
     assert rules["H1"]["records"].startswith("d001, d002, d004, d009, d021, d025")
+
+
+# ---------------------------------------------------------------- sentence types
+
+
+def typed(*types: str) -> dict:
+    b = bcall(sentences=len(types))
+    b["output"]["sentences"] = [{"index": i, "sentence_type": t} for i, t in enumerate(types)]
+    return b
+
+
+def test_agreement_compares_the_derived_makes_factual_claim() -> None:
+    human = label_items(
+        "r1", typed("scheme_fact", "not_covered", "referral_or_question")["output"], {}
+    )
+    judge = label_items(
+        "r1", typed("scheme_fact", "referral_or_question", "scheme_fact")["output"], {}
+    )
+    assert judge["makes_factual_claim"] == {("r1", 0): True, ("r1", 1): False, ("r1", 2): True}
+    r = compare(human, judge)
+    # not_covered against referral_or_question: both non-factual, so they agree
+    assert (r["makes_factual_claim"]["a"], r["makes_factual_claim"]["n"]) == (2, 3)
+
+
+def test_precision_and_the_strict_pass_keep_the_pipeline_flag_whatever_the_type() -> None:
+    f = facts(factual=(True, False), chunks=(("u01",), ("u02",)))
+    cites = [ccall(0, "full", {"u01": "full"}), ccall(1, "none", {"u02": "none"})]
+    for types in (("scheme_fact", "scheme_fact"), ("not_covered", "not_covered")):
+        ln = line(typed(*types), cites)
+        cp = citation_precision([score_record(f, ln)])
+        assert cp["factual"]["pairs"] == 1 and cp["non_factual"]["pairs"] == 1
+        assert strict_pass(f, ln, True) is True
+
+
+def test_the_h3_table_shows_the_judge_type_and_the_derived_boolean() -> None:
+    f = facts(factual=(True, False), chunks=(("u01",), ("u02",)))
+    ln = line(
+        typed("scheme_fact", "not_covered"),
+        [ccall(0, "full", {"u01": "full"}), ccall(1, "none", {"u02": "none"})],
+    )
+    cp = citation_precision([score_record(f, ln)])
+    (row,) = h3_evidence({"r1": ln}, {"r1": f}, cp["non_factual"])["sentences"]
+    assert (row["sentence"], row["sentence_type"], row["makes_factual_claim"]) == (
+        1,
+        "not_covered",
+        False,
+    )
+    assert row["support"] == "none"

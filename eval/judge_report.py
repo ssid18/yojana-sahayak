@@ -592,8 +592,8 @@ def _hypothesis_lines(key: str, h: dict) -> list[str]:
         return [
             f"- Non-factual cited sentences: {len(h['sentences'])}",
             *[
-                f"- {r['id']} sentence {r['sentence']}: makes_factual_claim "
-                f"{r['makes_factual_claim']}, support {r['support']}"
+                f"- {r['id']} sentence {r['sentence']}: sentence_type {r['sentence_type']} "
+                f"(makes_factual_claim {r['makes_factual_claim']}), support {r['support']}"
                 for r in h["sentences"]
             ],
             f"- Pairs {p['pairs']}: headline {_frac(p['headline']['count'], p['pairs'])}, "

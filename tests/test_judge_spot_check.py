@@ -57,7 +57,7 @@ def same_as_judge(prompt: str) -> str:
         ("label (present", "p"),
         ("stated in sentences", "0"),
         ("violated?", "n"),
-        ("factual claim", "y"),
+        ("type (f = scheme_fact", "f"),
         ("expired_rule_applied_as_current?", "n"),
         ("?", "y"),  # premise_corrected, staleness_flagged, per_scheme_separated
         ("abstention_classification", "n"),
