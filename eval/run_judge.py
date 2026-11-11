@@ -35,7 +35,16 @@ Judge run folder (eval/reports/<ts>_dev_judge/, or ..._dev_judge_repeat for a re
 Stops, resume and redaction work as in eval/run_eval.py: a daily-limit 429 stops at once
 (exit 3, `provider_try_again_at`), a persistent per-minute 429 or N provider errors in a
 row stop the run, Ctrl-C finishes the current record; --resume re-runs records without a
-line or whose last line is a provider error. A repeat pass must have the original run's
+line or whose last line is a provider error. Judge-specific:
+- an HTTP 400 with Groq's code `json_validate_failed` (the provider rejected the output
+  against the schema) is an invalid output, not a provider error: one retry with
+  feedback, then `judge_error`. Only the code is kept, never the message or the failed
+  generation;
+- any other HTTP 400 is a non-retryable request error: the record gets an error line and
+  the run stops at once;
+- the run stops once --stop-after-judge-errors records (default 4: more than 5% of the
+  77 records the dev answer run sends to the judge) have a `judge_error`, counted over
+  the whole run including earlier segments. A repeat pass must have the original run's
 fingerprint apart from the selection and pass type, or it refuses.
 """
 
@@ -76,6 +85,7 @@ from eval.judge_schema import (
     CITATION_SCHEMA_NAME,
     BehaviourJudgment,
     CitationJudgment,
+    Problem,
     applicable_fields,
     check_behaviour,
     check_citation,
@@ -151,7 +161,12 @@ PASS_FULL, PASS_REPEAT = "full", "repeat"
 MODE_JUDGE, MODE_REPEAT = "judge", "judge_repeat"
 SCHEMA_CHECK_DIR = "judge_schema_check"
 DEFAULT_TPM, DEFAULT_RPD, DEFAULT_STOP_AFTER_ERRORS = 8000, 1000, 3
+DEFAULT_STOP_AFTER_JUDGE_ERRORS = 4  # records with a judge_error
 EXIT_STOPPED = 3
+SCHEMA_REJECTED = "json_validate_failed"  # Groq: the output failed the strict schema
+SCHEMA_REJECTED_PROBLEM = Problem(
+    "format", "the provider rejected the output because it did not match the required schema"
+)
 
 
 def judge_settings(settings: Settings) -> Settings:
@@ -283,12 +298,35 @@ def call_with_retry(
     llm: object, messages: list[dict], call: str, check: Callable[[object], list]
 ) -> dict:
     """One judge call with at most one retry; the outcome is `valid` or `judge_error`.
-    A provider error (LLMError) propagates: the record then gets an error line."""
+    A provider error (LLMError) propagates: the record then gets an error line. The one
+    exception is Groq's `json_validate_failed` 400: an invalid output like any other, so
+    it counts as an attempt and is retried with feedback (there is no output to show)."""
     model = BehaviourJudgment if call == "behaviour" else CitationJudgment
     name = BEHAVIOUR_SCHEMA_NAME if call == "behaviour" else CITATION_SCHEMA_NAME
     attempts, sent = [], list(messages)
     for number in (1, 2):
-        response = llm.complete_json(sent, SCHEMAS[call], name)
+        try:
+            response = llm.complete_json(sent, SCHEMAS[call], name)
+        except LLMError as exc:
+            if exc.code != SCHEMA_REJECTED:
+                raise
+            problems = [SCHEMA_REJECTED_PROBLEM]
+            attempts.append(
+                {
+                    "number": number,
+                    "finish_reason": None,
+                    "prompt_tokens": None,
+                    "completion_tokens": None,
+                    "reasoning_tokens": None,
+                    "error_code": SCHEMA_REJECTED,
+                    "problems": [p.message for p in problems],
+                    "consistency": False,
+                    "output": None,
+                }
+            )
+            if number == 1:
+                sent = [*sent, {"role": "user", "content": feedback(problems)}]
+            continue
         out, problems = parse(response.content, model)
         if out is not None:
             problems = check(out)
@@ -299,6 +337,7 @@ def call_with_retry(
                 "prompt_tokens": response.prompt_tokens,
                 "completion_tokens": response.completion_tokens,
                 "reasoning_tokens": response.reasoning_tokens,
+                "error_code": None,
                 "problems": [p.message for p in problems],
                 "consistency": any(p.kind == "consistency" for p in problems),
                 "output": out.model_dump(mode="json") if out is not None and problems else None,
@@ -313,6 +352,13 @@ def call_with_retry(
                 {"role": "user", "content": feedback(problems)},
             ]
     return {"outcome": "judge_error", "output": None, "attempts": attempts}
+
+
+def has_judge_error(line: dict) -> bool:
+    return line.get("status") == "judged" and (
+        line["behaviour_call"]["outcome"] == "judge_error"
+        or any(c["outcome"] == "judge_error" for c in line["citation_calls"])
+    )
 
 
 @dataclass
@@ -402,12 +448,23 @@ def run_records(
     run: dict,
     run_dir: Path,
     meter: dict,
+    stops: dict | None = None,
 ) -> tuple[int, str | None, list[str]]:
+    """`stops`: `judge_errors`, how many records with a judge_error stop the run, and
+    `judge_error_ids`, the records that already have one (earlier segments)."""
+    stops = stops or {}
+    judge_error_ids = set(stops.get("judge_error_ids") or ())
+    judge_error_limit = stops.get("judge_errors") or DEFAULT_STOP_AFTER_JUDGE_ERRORS
+    needs_judge = sum(
+        1 for i in run["fingerprint"]["selection"] if ctx.answer.rows[i]["status"] == "answered"
+    )
     with graceful_interrupt() as interrupt:
         pacer = Pacer(
             limits, clock=backends.clock, sleep=backends.sleep, should_stop=interrupt.requested
         )
-        llm = PacedLLM(llm_inner, pacer, max_retries=ctx.settings.llm_max_retries)
+        llm = PacedLLM(
+            llm_inner, pacer, max_retries=ctx.settings.llm_max_retries, keep_error_code=True
+        )
         meter |= {"llm": llm, "pacer": pacer}
         errors_in_row = 0
         for n, rid in enumerate(todo, 1):
@@ -461,6 +518,18 @@ def run_records(
             if llm.rate_limited:
                 reason = f"persistent {describe_error(llm.rate_limited)}"
                 return EXIT_STOPPED, reason, [f"Stopped: {reason}"]
+            if line["status"] == "error" and (line["error"] or {}).get("http_status") == 400:
+                reason = f"non-retryable {describe_error(line['error'])} on {rid}"
+                return EXIT_STOPPED, reason, [f"Stopped: {reason}"]
+            if has_judge_error(line):
+                judge_error_ids.add(rid)
+                if len(judge_error_ids) >= judge_error_limit:
+                    reason = (
+                        f"judge errors: {len(judge_error_ids)}/{needs_judge} records needing "
+                        f"the judge have a judge_error (stop at {judge_error_limit}): "
+                        f"{', '.join(sorted(judge_error_ids))}"
+                    )
+                    return EXIT_STOPPED, reason, [f"Stopped: {reason}"]
             errors_in_row = errors_in_row + 1 if line["status"] == "error" else 0
             if errors_in_row >= stop_after_errors:
                 reason = f"{errors_in_row} provider errors in a row"
@@ -480,15 +549,7 @@ def spot_check_data(
             for i in selection
             if answer.rows[i]["status"] == "answered" and in_spot_check(answer.run["run_id"], i)
         ]
-    errors = sorted(
-        line["id"]
-        for line in lines.values()
-        if line["status"] == "judged"
-        and (
-            line["behaviour_call"]["outcome"] == "judge_error"
-            or any(c["outcome"] == "judge_error" for c in line["citation_calls"])
-        )
-    )
+    errors = sorted(line["id"] for line in lines.values() if has_judge_error(line))
     disagreements = []
     for rid, line in sorted(lines.items()):
         call = line.get("behaviour_call")
@@ -549,18 +610,23 @@ def execute(
     stop_after_errors: int,
     backends: JudgeBackends,
     out_root: Path,
+    stop_after_judge_errors: int = DEFAULT_STOP_AFTER_JUDGE_ERRORS,
 ) -> int:
     judgments = run_dir / JUDGMENTS
     selection = run["fingerprint"]["selection"]
     rows, before, _ = load_results(judgments)
     todo = [i for i in selection if i not in rows or rows[i]["status"] == "error"]
+    stops = {
+        "judge_errors": stop_after_judge_errors,
+        "judge_error_ids": [i for i in selection if i in rows and has_judge_error(rows[i])],
+    }
     run.update(status="running", status_reason=None, updated_at=_now(), provider_try_again_at=None)
     segment = start_segment(run)
     write_run(run_dir, run, ctx.secrets)
     exit_code, reason, stop_lines, meter = 0, None, [], {}
     try:
         exit_code, reason, stop_lines = run_records(
-            todo, ctx, llm_inner, limits, stop_after_errors, backends, run, run_dir, meter
+            todo, ctx, llm_inner, limits, stop_after_errors, backends, run, run_dir, meter, stops
         )
     except KeyboardInterrupt:
         exit_code, reason = 130, "interrupted"
@@ -650,7 +716,7 @@ def schema_check(settings: Settings, backends: JudgeBackends, out_root: Path) ->
         clock=backends.clock,
         sleep=backends.sleep,
     )
-    llm = PacedLLM(inner, pacer, max_retries=js.llm_max_retries)
+    llm = PacedLLM(inner, pacer, max_retries=js.llm_max_retries, keep_error_code=True)
     view = build_view(
         SCHEMA_CHECK_RECORD, SCHEMA_CHECK_ANSWER, applicable_fields("answer", False, 1)
     )
@@ -754,6 +820,11 @@ def main(argv: list[str] | None = None, *, backends: JudgeBackends | None = None
     pacing.add_argument(
         "--stop-after-errors", type=int, help="stop after N provider errors in a row"
     )
+    pacing.add_argument(
+        "--stop-after-judge-errors",
+        type=int,
+        help=f"stop once N records have a judge_error (default {DEFAULT_STOP_AFTER_JUDGE_ERRORS})",
+    )
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--resume", metavar="JUDGE_RUN_ID")
     action.add_argument("--summarize", metavar="JUDGE_RUN_ID")
@@ -774,7 +845,13 @@ def main(argv: list[str] | None = None, *, backends: JudgeBackends | None = None
         args.resume or args.summarize or args.repeat_of or args.schema_check or args.answer_run
     ):
         parser.error("give --answer-run, --resume, --summarize, --repeat-of or --schema-check")
-    limits = [args.tpm, args.rpd, args.max_requests, args.stop_after_errors]
+    limits = [
+        args.tpm,
+        args.rpd,
+        args.max_requests,
+        args.stop_after_errors,
+        args.stop_after_judge_errors,
+    ]
     if any(v is not None and v < 1 for v in limits):
         parser.error("pacing limits must be at least 1")
     try:
@@ -920,18 +997,36 @@ def run_or_resume(
                 "counts": {"selected": len(selection), "completed": 0},
                 "repairs": [],
             }
-            run["pacing"] = _limits(args, js).as_dict() | {"stop_after_errors": _stop(args)}
+            run["pacing"] = _pacing(args, js)
             write_run(run_dir, run, secrets)
             write_json(run_dir / SPOT_CHECK, spot_check_data(run, answer, {}, None), secrets)
             return execute(
-                run_dir, run, ctx, inner, _limits(args, js), _stop(args), backends, out_root
+                run_dir,
+                run,
+                ctx,
+                inner,
+                _limits(args, js),
+                _stop(args),
+                backends,
+                out_root,
+                _judge_stop(args),
             )
         finally:
             _close(inner)
     inner = _provider(js, backends)
     try:
-        run["pacing"] = _limits(args, js).as_dict() | {"stop_after_errors": _stop(args)}
-        return execute(run_dir, run, ctx, inner, _limits(args, js), _stop(args), backends, out_root)
+        run["pacing"] = _pacing(args, js)
+        return execute(
+            run_dir,
+            run,
+            ctx,
+            inner,
+            _limits(args, js),
+            _stop(args),
+            backends,
+            out_root,
+            _judge_stop(args),
+        )
     finally:
         _close(inner)
 
@@ -956,6 +1051,17 @@ def _limits(args: argparse.Namespace, js: Settings) -> Limits:
 
 def _stop(args: argparse.Namespace) -> int:
     return args.stop_after_errors or DEFAULT_STOP_AFTER_ERRORS
+
+
+def _judge_stop(args: argparse.Namespace) -> int:
+    return args.stop_after_judge_errors or DEFAULT_STOP_AFTER_JUDGE_ERRORS
+
+
+def _pacing(args: argparse.Namespace, js: Settings) -> dict:
+    return _limits(args, js).as_dict() | {
+        "stop_after_errors": _stop(args),
+        "stop_after_judge_errors": _judge_stop(args),
+    }
 
 
 def _close(llm: object) -> None:

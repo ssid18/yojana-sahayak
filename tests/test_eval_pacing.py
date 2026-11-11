@@ -526,3 +526,48 @@ def test_after_a_provider_error_the_own_window_governs() -> None:
     # headers are dropped; the failed call counts at its full budget: 1,200 + 3,048 used
     assert pacer.wait_for(NEEDED) == (0.0, "window")
     assert pacer.wait_for(5000)[1] == "window" and pacer.wait_for(5000)[0] > 0
+
+
+def test_the_error_code_is_kept_and_the_error_text_dropped() -> None:
+    import httpx
+
+    from app.config import Settings
+    from app.llm.provider import GroqProvider
+
+    body = {
+        "error": {
+            "message": f"Failed to validate JSON for {ORG}. SECRET_MESSAGE_TEXT",
+            "type": "invalid_request_error",
+            "code": "json_validate_failed",
+            "failed_generation": '{"SECRET_FAILED_GENERATION": true}',
+        }
+    }
+    settings = Settings(_env_file=None, groq_api_key="gsk_fake_test_key_0123456789")
+    inner = GroqProvider(
+        settings, transport=httpx.MockTransport(lambda r: httpx.Response(400, json=body))
+    )
+    plain = PacedLLM(inner, pacer_with(Clock()), max_retries=3)  # the answer runner's default
+    plain.start_record()
+    with pytest.raises(LLMError) as raised:
+        plain.complete_json(MESSAGES, {}, "rag_answer")
+    assert raised.value.code is None and "error_code" not in plain.usage()["calls"][0]["error"]
+    llm = PacedLLM(inner, pacer_with(Clock()), max_retries=3, keep_error_code=True)
+    llm.start_record()
+    with pytest.raises(LLMError) as raised:
+        llm.complete_json(MESSAGES, {}, "judge_behaviour")
+    assert raised.value.code == "json_validate_failed"
+    (call,) = llm.usage()["calls"]
+    info = call["error"]
+    assert info["error_code"] == "json_validate_failed" and info["http_status"] == 400
+    assert info["category"] == "request_error"
+    stored = json.dumps(llm.usage()) + str(raised.value)
+    for secret in ("SECRET_MESSAGE_TEXT", "SECRET_FAILED_GENERATION", "Failed to validate", ORG):
+        assert secret not in stored
+    assert describe_error(info) == "HTTP 400 request error [json_validate_failed], 1 attempt(s)"
+
+
+@pytest.mark.parametrize("code", ["Not-Allowed", "x" * 41, "json validate"])
+def test_a_code_outside_the_allow_list_is_dropped(code: str) -> None:
+    info = sanitize_provider_error("Groq HTTP 400: text", max_retries=3, attempts=1, code=code)
+    assert "error_code" not in info
+    assert "error_code" not in sanitize_provider_error("Groq HTTP 400: text", max_retries=3)

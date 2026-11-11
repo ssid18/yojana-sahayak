@@ -245,3 +245,29 @@ def test_the_prompts_exist_and_are_versioned() -> None:
         text = ji.load_prompt(call)
         assert "Return JSON only" in text
     assert "contradicts none" in ji.load_prompt("citation")
+
+
+NOT_COVERED_RULE = (
+    "A sentence that only says the documents or sources do not cover something makes no "
+    "factual claim about the scheme"
+)
+NOT_COVERED_EXAMPLE = (
+    "Example: \"Scheme A: The available documents for this scheme do not cover the helpline's "
+    'opening hours." → false.'
+)
+MIXED_RULE = "A sentence that also states scheme content makes a factual claim: true."
+MIXED_EXAMPLE = (
+    'Example: "Scheme A: Each member gets a blue card, but the documents do not cover how to '
+    'replace a lost card." → true.'
+)
+
+
+def test_the_behaviour_message_carries_both_not_covered_examples() -> None:
+    system, user = ji.behaviour_messages(view_of("d001"), ji.load_prompt("behaviour"))
+    text = system["content"]
+    for part in (NOT_COVERED_RULE, NOT_COVERED_EXAMPLE, MIXED_RULE, MIXED_EXAMPLE):
+        assert part in text
+    # the examples sit under makes_factual_claim, before the optional fields
+    assert text.index("makes_factual_claim:") < text.index(NOT_COVERED_EXAMPLE)
+    assert text.index(MIXED_EXAMPLE) < text.index("Optional fields:")
+    assert "opening hours" not in user["content"]  # examples are in the prompt only

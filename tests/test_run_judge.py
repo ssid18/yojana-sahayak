@@ -18,6 +18,7 @@ from eval.pacing import retry_allowed
 from tests.judge_fakes import (
     ANSWER_RUN,
     GROQ_KEY,
+    HEADERS,
     Clock,
     JudgeServer,
     build_env,
@@ -413,3 +414,104 @@ def test_an_incomplete_answer_run_is_refused(
     assert start(jenv) == 1
     assert "is not complete" in capsys.readouterr().err
     assert judge_dirs(jenv) == []
+
+
+# ---------------------------------------------------------------- provider 400s and judge-error stop
+
+SECRET_400 = ("SECRET_MESSAGE_TEXT", "SECRET_FAILED_GENERATION")
+
+
+def bad_request(code: object = "json_validate_failed"):  # noqa: ANN201
+    """A Groq-style 400; its message and failed generation must never be kept."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        error = {"message": "Failed to validate JSON. SECRET_MESSAGE_TEXT"}
+        error |= {"type": "invalid_request_error", "failed_generation": "SECRET_FAILED_GENERATION"}
+        if code is not None:
+            error["code"] = code
+        return httpx.Response(400, json={"error": error}, headers=HEADERS)
+
+    return respond
+
+
+def all_text(run_dir: Path) -> str:
+    return "".join(p.read_text(encoding="utf-8") for p in run_dir.iterdir())
+
+
+def test_a_schema_rejection_is_retried_with_feedback_then_a_judge_error(
+    jenv: dict, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = jenv["server"]
+    server.script[("d002", "behaviour", None)] = [bad_request()]  # then valid
+    server.script[("d002", "citation", 0)] = [bad_request(), bad_request()]
+    assert start(jenv) == 0
+    (run_dir,) = judge_dirs(jenv)
+    run, lines, summary = read(run_dir)
+    assert run["status"] == "complete"
+    d2 = {x["id"]: x for x in lines}["d002"]
+    b = d2["behaviour_call"]
+    assert b["outcome"] == "valid"
+    assert [a["error_code"] for a in b["attempts"]] == ["json_validate_failed", None]
+    assert b["attempts"][0]["completion_tokens"] is None
+    assert "did not match the required schema" in b["attempts"][0]["problems"][0]
+    first, retry = [
+        x for x in server.calls("behaviour") if "Record ID: d002" in x["messages"][1]["content"]
+    ]
+    assert retry["messages"][:2] == first["messages"]
+    assert [m["role"] for m in retry["messages"]] == ["system", "user", "user"]  # no output to show
+    assert retry["messages"][-1]["content"].startswith("Your previous output was rejected")
+    cite = d2["citation_calls"][0]
+    assert cite["outcome"] == "judge_error" and len(cite["attempts"]) == 2
+    assert d2["pacing"]["calls"][0]["error"]["error_code"] == "json_validate_failed"
+    je = summary["judge_errors"]
+    assert je["behaviour"]["schema_rejections"] == 1 and je["citation"]["schema_rejections"] == 1
+    assert je["records"]["with_judge_error"] == ["d002"]
+    texts = all_text(run_dir) + "".join(capsys.readouterr())
+    assert not any(s in texts for s in SECRET_400)
+
+
+@pytest.mark.parametrize(
+    ("code", "kept"), [("model_terminated", "model_terminated"), (None, None), ("Bad-Code", None)]
+)
+def test_any_other_400_stops_the_run_at_once(
+    jenv: dict, capsys: pytest.CaptureFixture[str], code: object, kept: str | None
+) -> None:
+    jenv["server"].script[("d002", "behaviour", None)] = [bad_request(code)]
+    assert start(jenv) == rj.EXIT_STOPPED
+    (run_dir,) = judge_dirs(jenv)
+    run, lines, _ = read(run_dir)
+    assert [(x["id"], x["status"]) for x in lines] == [("d001", "judged"), ("d002", "error")]
+    error = lines[1]["error"]
+    assert (error["http_status"], error.get("error_code"), error["attempts"]) == (400, kept, 1)
+    assert run["status"] == "partial"
+    assert run["status_reason"].startswith("non-retryable HTTP 400 request error")
+    assert run["status_reason"].endswith("on d002")
+    err = capsys.readouterr().err
+    assert "Stopped: non-retryable HTTP 400" in err and not any(s in err for s in SECRET_400)
+    assert not any(s in all_text(run_dir) for s in SECRET_400)
+
+
+def test_the_run_stops_once_enough_records_have_a_judge_error(jenv: dict) -> None:
+    server = jenv["server"]
+    server.script[("d001", "behaviour", None)] = ["not json", "not json"]
+    server.script[("d002", "behaviour", None)] = [tpd_429]  # a daily-limit stop first
+    assert start(jenv, "--stop-after-judge-errors", "2") == rj.EXIT_STOPPED
+    (run_dir,) = judge_dirs(jenv)
+    run, _, _ = read(run_dir)
+    assert run["pacing"]["stop_after_judge_errors"] == 2
+    assert run["status_reason"].startswith("daily limit")
+    # the earlier segment's judge error counts after a resume
+    server.script[("d003", "behaviour", None)] = ["not json", "not json"]
+    resume = [*base(jenv), "--resume", run_dir.name, "--stop-after-judge-errors", "2"]
+    assert rj.main(resume, backends=backends(jenv)) == rj.EXIT_STOPPED
+    run, lines, _ = read(run_dir)
+    assert [x["id"] for x in lines if x["status"] != "error"] == ["d001", "d002", "d003"]
+    assert run["status_reason"] == (
+        "judge errors: 2/6 records needing the judge have a judge_error (stop at 2): d001, d003"
+    )
+
+
+def test_the_default_judge_error_stop_is_four_records(jenv: dict) -> None:
+    assert start(jenv) == 0
+    run, _, _ = read(judge_dirs(jenv)[0])
+    assert run["pacing"]["stop_after_judge_errors"] == rj.DEFAULT_STOP_AFTER_JUDGE_ERRORS == 4

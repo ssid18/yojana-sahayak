@@ -15,8 +15,13 @@
   False raises at once, without sleeping. Not set (the default) = always retry, as before.
 - An `LLMError` raised after HTTP attempts carries the counted `attempts` and the
   allow-listed headers observed on each one (`observed`), for callers that report them.
+- An error response's short machine code (Groq's `error.code`, e.g. "json_validate_failed")
+  is kept as `LLMError.code` only if it is lowercase letters and underscores, at most 40
+  characters. Nothing else from the error body is kept on the error object; in
+  particular `failed_generation` is never read.
 """
 
+import re
 import time
 from collections.abc import Callable
 from typing import Protocol
@@ -30,6 +35,7 @@ from app.logging_config import get_logger
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 RETRY_STATUS = {429, 500, 502, 503, 504}
 UNAVAILABLE = "unavailable"
+ERROR_CODE = re.compile(r"[a-z_]{1,40}")
 # Groq's documented rate-limit headers -> short names used in logs and reports.
 RATE_LIMIT_HEADERS = {
     "x-ratelimit-limit-requests": "limit_requests",  # requests per day
@@ -56,14 +62,26 @@ class LLMError(RuntimeError):
     """The provider could not produce a response (not an answer-quality problem).
 
     `attempts` / `observed`: HTTP attempts actually made and the allow-listed headers seen
-    on each (None / [] when the error came before any request, e.g. a missing key)."""
+    on each (None / [] when the error came before any request, e.g. a missing key).
+    `code`: the provider's short error code, already allow-listed (`ERROR_CODE`), or None."""
 
     def __init__(
-        self, message: str, *, attempts: int | None = None, observed: list | None = None
+        self,
+        message: str,
+        *,
+        attempts: int | None = None,
+        observed: list | None = None,
+        code: str | None = None,
     ) -> None:
         super().__init__(message)
         self.attempts = attempts
         self.observed: list[dict[str, str]] = list(observed or [])
+        self.code = safe_error_code(code)
+
+
+def safe_error_code(code: object) -> str | None:
+    """The code if it is lowercase letters and underscores, at most 40 characters."""
+    return code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else None
 
 
 class LLMResponse(BaseModel):
@@ -151,6 +169,7 @@ class GroqProvider:
                     self._clean(f"Groq HTTP {resp.status_code}: {self._error(resp)}"),
                     attempts=retries + 1,
                     observed=observed,
+                    code=self._error_code(resp),
                 )
             data = resp.json()
             choice = data["choices"][0]
@@ -191,6 +210,15 @@ class GroqProvider:
             return str(err.get("message") or err)[:300]
         except ValueError:
             return resp.text[:300]
+
+    @staticmethod
+    def _error_code(resp: httpx.Response) -> str | None:
+        """Only `error.code`, allow-listed; the rest of the body is not read here."""
+        try:
+            err = resp.json().get("error")
+        except (ValueError, AttributeError):
+            return None
+        return safe_error_code(err.get("code")) if isinstance(err, dict) else None
 
     def close(self) -> None:
         self._http.close()

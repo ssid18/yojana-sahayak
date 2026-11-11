@@ -398,6 +398,11 @@ def judge_error_rates(lines: list[dict]) -> dict:
         errors = sum(1 for c in calls if c["outcome"] == JUDGE_ERROR)
         retried = sum(1 for c in calls if len(c["attempts"]) > 1)
         consistency = sum(1 for c in calls if any(a.get("consistency") for a in c["attempts"]))
+        rejected = sum(
+            1
+            for c in calls
+            if any(a.get("error_code") == "json_validate_failed" for a in c["attempts"])
+        )
         out[kind] = {
             "calls": len(calls),
             "judge_errors": errors,
@@ -405,6 +410,7 @@ def judge_error_rates(lines: list[dict]) -> dict:
             "retried": retried,
             "retry_rate": _rate(retried, len(calls)),
             "consistency_retries": consistency,
+            "schema_rejections": rejected,
         }
     judged = [line for line in lines if line.get("behaviour_call")]
     with_error = [

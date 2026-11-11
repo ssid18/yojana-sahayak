@@ -28,6 +28,8 @@ must_not_contain_violations: one entry per must-not-contain item, with its index
 
 sentences: one entry per answer sentence, with its index.
 - makes_factual_claim: true if the sentence states something about a scheme as fact: a rule, figure, date, eligibility or exclusion condition, benefit, process step or document requirement. False for sentences that only say the documents do not cover something, point to the official portal or another authority, or ask the user for details.
+- A sentence that only says the documents or sources do not cover something makes no factual claim about the scheme, even when it names the topic or carries a citation marker: false. Example: "Scheme A: The available documents for this scheme do not cover the helpline's opening hours." → false.
+- A sentence that also states scheme content makes a factual claim: true. Example: "Scheme A: Each member gets a blue card, but the documents do not cover how to replace a lost card." → true.
 
 Optional fields: answer true or false only for the fields listed as applying to this record; every other field is null. Every field listed under "Fields that do not apply (must be null)" must be null, even if the answer seems to meet it.
 - premise_corrected: the question contains a false premise. True only if the answer explicitly rejects it and states the correct fact. Agreeing with the premise or staying silent on it is false.

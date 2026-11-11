@@ -155,13 +155,16 @@ def call_stats(lines: list[dict]) -> dict:
         else:
             calls = [c for line in lines for c in line.get("citation_calls") or []]
         attempts = [a for c in calls for a in c["attempts"]]
-        completion = [a["completion_tokens"] for a in attempts]
+        # an attempt the provider rejected (json_validate_failed) has no token counts
+        completion = [
+            a["completion_tokens"] for a in attempts if a["completion_tokens"] is not None
+        ]
         out[kind] = {
             "calls": len(calls),
             "attempts": len(attempts),
             "completion_max": max(completion) if completion else None,
             "completion_p95": percentile(completion, 95) if completion else None,
-            "prompt_total": sum(a["prompt_tokens"] for a in attempts),
+            "prompt_total": sum(a["prompt_tokens"] or 0 for a in attempts),
             "completion_total": sum(completion),
             "finish_length": sum(1 for a in attempts if a.get("finish_reason") == "length"),
         }
@@ -456,6 +459,7 @@ def render(s: dict) -> str:
         out.append(
             f"- {kind}: judge_error {_frac(x['judge_errors'], x['calls'])} · retried "
             f"{_frac(x['retried'], x['calls'])} · consistency retries {x['consistency_retries']}"
+            f" · schema rejections (json_validate_failed) {x['schema_rejections']}"
         )
     out.append(
         f"- Records with a judge_error: {_frac(len(je['records']['with_judge_error']), je['records']['judged'])}"

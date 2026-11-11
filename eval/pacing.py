@@ -26,10 +26,13 @@ normal retries.
 
 Provider errors: the text a provider error carries (Groq's error body) is never kept.
 `sanitize_provider_error` reads only allow-listed facts from it: HTTP status, an error
-category, which rate limit was hit with its numbers and retry delay, whether it is a
-daily limit, and the attempts the provider counted (or, when a provider does not count
-them, the retry policy's maximum, named `max_attempts_policy`). `PacedLLM` re-raises with
-that summary alone.
+category, the provider's short error code (`error_code`: lowercase letters and
+underscores, at most 40 characters, e.g. "json_validate_failed"; never the message or a
+failed generation), which rate limit was hit with its numbers and retry delay, whether it
+is a daily limit, and the attempts the provider counted (or, when a provider does not
+count them, the retry policy's maximum, named `max_attempts_policy`). `PacedLLM`
+re-raises with that summary alone. The error code is kept only when the caller asks for
+it (`keep_error_code`, used by the judge runner); otherwise it is not recorded, as before.
 
 `PacedLLM` also records, per call, the HTTP attempts, statuses and transport retries the
 provider actually made, and (`capture_outputs`) the model's parsed output for the
@@ -48,7 +51,7 @@ from dataclasses import dataclass
 import httpx
 from pydantic import ValidationError
 
-from app.llm.provider import RETRY_STATUS, LLMError, LLMResponse
+from app.llm.provider import RETRY_STATUS, LLMError, LLMResponse, safe_error_code
 from app.models import RAGAnswer
 
 CHARS_PER_TOKEN = 3  # prompt estimate; the real count is logged next to it
@@ -157,8 +160,12 @@ def sanitize_provider_error(
     max_retries: int,
     attempts: int | None = None,
     observed: list[dict] | None = None,
+    code: str | None = None,
 ) -> dict:
     """Allow-listed facts from a provider error; nothing else is kept.
+
+    `code`: the provider's short error code (allow-listed again here; anything else is
+    dropped).
 
     `attempts` / `observed` are what the provider counted and saw (HTTP status and the
     allow-listed rate-limit headers per attempt). Without them the attempts are not
@@ -175,6 +182,8 @@ def sanitize_provider_error(
         category = _category(status)
     observed = observed or []
     info: dict = {"category": category, "http_status": status}
+    if safe_error_code(code):  # only when a code is kept: records without one are unchanged
+        info["error_code"] = safe_error_code(code)
     if attempts is not None:
         info |= {"attempts": attempts, "retries": attempts - 1}
     else:
@@ -221,6 +230,7 @@ def describe_error(info: dict) -> str:
         for part in (
             f"HTTP {info['http_status']}" if info["http_status"] else None,
             info["category"].replace("_", " "),
+            f"[{info['error_code']}]" if info.get("error_code") else None,
             f"({info['exception']})" if info.get("exception") else None,
         )
         if part
@@ -402,9 +412,16 @@ class PacedLLM:
     provider error text with its sanitized summary before anyone else sees it."""
 
     def __init__(
-        self, inner: object, pacer: Pacer, *, max_retries: int, capture_outputs: bool = False
+        self,
+        inner: object,
+        pacer: Pacer,
+        *,
+        max_retries: int,
+        capture_outputs: bool = False,
+        keep_error_code: bool = False,
     ) -> None:
         self.inner = inner
+        self.keep_error_code = keep_error_code  # the provider's short code, allow-listed
         self.model = inner.model
         self.pacer = pacer
         self.max_retries = max_retries  # the provider's transport retries
@@ -469,7 +486,11 @@ class PacedLLM:
             response = self.inner.complete_json(messages, schema, name)
         except LLMError as exc:
             info = sanitize_provider_error(
-                str(exc), max_retries=self.max_retries, attempts=exc.attempts, observed=exc.observed
+                str(exc),
+                max_retries=self.max_retries,
+                attempts=exc.attempts,
+                observed=exc.observed,
+                code=exc.code if self.keep_error_code else None,
             )
             counted = info.get("attempts")
             self.pacer.after_error(counted or info["max_attempts_policy"], plan["needed_tokens"])
@@ -484,7 +505,7 @@ class PacedLLM:
             elif info["persistent_429"]:
                 self.rate_limited = info
             # The original text (and its traceback context) goes no further.
-            raise LLMError(describe_error(info)) from None
+            raise LLMError(describe_error(info), code=info.get("error_code")) from None
         self.pacer.after_call(response, plan["needed_tokens"])
         call["requests"] = self.pacer.requests - before
         call["attempts"] = response.transport_retries + 1

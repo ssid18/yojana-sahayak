@@ -228,3 +228,36 @@ def test_every_attempt_is_observed_including_429_and_network_errors(recorder: Re
         call(p)
     assert recorder.events[-1][1]["status"] == "no_response"
     assert recorder.events[-1][1]["remaining_tokens"] == "unavailable"
+
+
+SCHEMA_REJECTION = {
+    "error": {
+        "message": "Failed to validate JSON. SECRET_MESSAGE_TEXT",
+        "type": "invalid_request_error",
+        "code": "json_validate_failed",
+        "failed_generation": '{"SECRET_FAILED_GENERATION": true}',
+    }
+}
+
+
+@pytest.mark.parametrize(
+    ("code", "kept"),
+    [
+        ("json_validate_failed", "json_validate_failed"),
+        ("model_terminated", "model_terminated"),
+        ("Bad-Code", None),  # not lowercase letters and underscores
+        ("a" * 41, None),  # over 40 characters
+        (12, None),
+        (None, None),
+    ],
+)
+def test_only_an_allow_listed_error_code_is_kept_on_the_error(
+    code: object, kept: str | None
+) -> None:
+    body = json.loads(json.dumps(SCHEMA_REJECTION))
+    body["error"]["code"] = code
+    p, _ = provider(lambda r: httpx.Response(400, json=body))
+    with pytest.raises(LLMError) as exc:
+        call(p)
+    assert exc.value.code == kept
+    assert "SECRET_FAILED_GENERATION" not in str(exc.value)  # failed_generation is never read
