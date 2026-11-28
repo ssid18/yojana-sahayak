@@ -12,6 +12,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+import eval.judge_report as jr
 import eval.run_judge as rj
 from app.llm.provider import GroqProvider
 from eval.pacing import retry_allowed
@@ -325,6 +326,52 @@ def test_the_report_has_every_required_section(jenv: dict) -> None:
     assert summary["agreement"]["max_n"]["premise_corrected"] == {"dev": 1, "run": 1}
     assert summary["agreement"]["answer_run_sample_matches"] in (True, False)
     assert "H1" not in summary["hypotheses"]  # its records are not all in this fake run
+
+
+def test_judge_metrics_are_labelled_until_the_judge_is_human_validated(jenv: dict) -> None:
+    assert start(jenv) == 0
+    (run_dir,) = judge_dirs(jenv)
+    md = (run_dir / "summary.md").read_text(encoding="utf-8")
+    summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["validation"] == {
+        "judge_metrics": "LLM judge only, not human-validated",
+        "human_validation_deferred": None,
+        "targeted_h1_dropped": False,
+    }
+    assert "Every judge-based metric below is LLM judge only, not human-validated." in md
+    assert "deferred" not in md and "Dropped for this run" not in md
+    label = "_LLM judge only, not human-validated._"
+    for heading in (
+        "## Secondary strict pass (pass and every factual sentence fully supported)",
+        "## Key-fact accuracy",
+        "## Citation precision ((sentence, citation) pairs, SCORING §4)",
+        "## must_not_contain",
+    ):
+        assert f"{heading}\n\n{label}\n" in md, heading
+    assert (
+        "## Behaviour pass (SCORING §2)\n\n_LLM judge only, not human-validated (records "
+        "decided by code use no judge label)._"
+    ) in md
+    for line in (
+        "- Status decided by code; judge labels appear only as evidence (LLM judge only, "
+        "not human-validated).",  # H3
+        "- Status uses no judge label.",  # H5
+        "- Status rests on LLM judge labels (LLM judge only, not human-validated).",  # H6
+    ):
+        assert line in md, line
+    assert {k: h["judge_dependence"] for k, h in summary["hypotheses"].items()} == {
+        "H3": "code",
+        "H5": "none",
+        "H6": "judge",
+    }
+
+    reliable = summary | {
+        "agreement": summary["agreement"] | {"status": "reliable"},
+        "validation": summary["validation"] | {"judge_metrics": "human-validated"},
+    }
+    text = jr.render(reliable)
+    assert "not human-validated" not in text
+    assert "- Status rests on LLM judge labels." in text
 
 
 def test_summarize_refuses_when_the_answer_run_changed(

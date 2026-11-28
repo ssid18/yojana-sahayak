@@ -5,8 +5,9 @@ Files live under eval/reports/human_labels/ (outside every judge run folder, git
 - `<JUDGE_RUN_ID>_targeted_h1.jsonl`: the targeted staleness check (outside the status);
 - `<JUDGE_RUN_ID>.lock.json`: written once every §6 record is labelled; it pins the
   label files' hashes, and only locked labels are compared with the judge;
-- `discarded_review.jsonl`: the human reading of discarded model output for H2b / H6
-  (never shown to the judge, never a metric).
+- `discarded_review.jsonl`: the reading of discarded model output for H2b / H6, by a
+  person or, where a SCORING.md amendment allows it, by an agent (`reader: agent`); never
+  shown to the judge, never a metric.
 
 A label line has the judge's own output shapes, so the same checks and the same
 comparison apply: {id, labeller, labelled_at, input_sha256, behaviour, citations, note}.
@@ -21,6 +22,21 @@ from eval.judge_scoring import label_items
 LABELS_DIR = "human_labels"
 DISCARDED_REVIEW = "discarded_review.jsonl"
 TARGETED_SUFFIX = "_targeted_h1"
+
+READER_HUMAN, READER_AGENT = "human", "agent"
+READING_LABELS = {READER_HUMAN: "human reading", READER_AGENT: "agent reading, not human"}
+
+# Judge runs whose human validation was deferred by a dated SCORING.md amendment: run id ->
+# the amendment. Their agreement status stays "not yet assessed" and the targeted H1 check
+# is dropped; labels collected later can still assess them.
+VALIDATION_DEFERRED = {"20261111T100821Z_dev_judge": "SCORING §10, 2026-11-28"}
+
+
+def reading_label(entry: dict | None) -> str | None:
+    """Who read a discarded output; entries written before `reader` existed are human."""
+    if not entry:
+        return None
+    return READING_LABELS[entry.get("reader", READER_HUMAN)]
 
 
 def labels_dir(reports_root: Path) -> Path:

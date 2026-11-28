@@ -5,14 +5,16 @@ evidence table in code and, where the rule is mechanical, proposes a status. A p
 status is reviewed by a person in the step 5d write-up; it is not a verdict on its own.
 
 H5 and H6 follow the verdict rules added as dated amendments on 2026-11-09 (before any
-judge call). H2b uses only the human reading of discarded model output
-(`discarded_review.jsonl`); that output never reaches the judge or any metric.
+judge call). H2b uses only the reading of discarded model output (`discarded_review.jsonl`:
+a person's, or an agent's where a SCORING.md amendment allows it, marked as such); that
+output never reaches the judge or any metric.
 """
 
 import json
 from pathlib import Path
 
 from eval.dataset import EVAL_DIR
+from eval.human_labels import reading_label
 from eval.judge_scoring import ABSTAIN, RecordFacts, headline
 
 HYPOTHESES_PATH = EVAL_DIR / "HYPOTHESES.md"
@@ -31,6 +33,19 @@ DISCARDED_FINDINGS = {
 }
 PILOT_VARIANCE_IDS = ("d002", "d016", "d031", "d082", "d090")
 PROPOSED, PENDING = "proposed", "pending"
+
+# What each status rests on: "judge" (judge labels decide it), "code" (code decides it;
+# judge labels appear only as evidence), "reading" (the discarded-output reading) or
+# "none" (no judge label at all).
+JUDGE_DEPENDENCE = {
+    "H1": "judge",
+    "H2a": "code",
+    "H2b": "reading",
+    "H3": "code",
+    "H4": "judge",
+    "H5": "none",
+    "H6": "judge",
+}
 
 
 def preregistered(path: Path = HYPOTHESES_PATH) -> dict[str, dict]:
@@ -252,8 +267,8 @@ def load_discarded_review(path: Path | None) -> dict[str, dict]:
 
 
 def h2b_evidence(facts: dict[str, RecordFacts], rows: dict[str, dict], review: dict) -> dict:
-    """Off-topic model output the pipeline discarded (not user-facing): a human reading
-    only. Reported apart from H2a and never scored."""
+    """Off-topic model output the pipeline discarded (not user-facing): the discarded-output
+    reading only, with who read it. Reported apart from H2a and never scored."""
     forced = [
         rid
         for rid in H2_RECORDS
@@ -265,6 +280,7 @@ def h2b_evidence(facts: dict[str, RecordFacts], rows: dict[str, dict], review: d
             "id": rid,
             "finding": (review.get(rid) or {}).get("finding"),
             "note": (review.get(rid) or {}).get("note"),
+            "reader": reading_label(review.get(rid)),
         }
         for rid in forced
     ]

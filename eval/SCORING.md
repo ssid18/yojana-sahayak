@@ -299,3 +299,28 @@ pass criterion. Where it differs from §8, this section applies.
   `json_validate_failed` (the output failed the strict schema) is an invalid output: one
   retry with feedback, then `judge_error`. Any other 400 stops the run. The run also
   stops once 4 records (more than 5% of the 77 answered records) have a `judge_error`.
+
+## 10. Amendment, 2026-11-28 (after the full judge run)
+Made after the full judge run `20261111T100821Z_dev_judge` (dev answer run
+`20261108T114717Z_dev_full`) and its self-consistency repeat, before any human label was
+collected. It changes no §2 pass criterion, no metric definition and nothing in judge_v1.
+Where it differs from §6, §8d or §9, this section applies to that run.
+
+- **Human validation deferred.** The blind human labelling of judge run
+  `20261111T100821Z_dev_judge` (§8d, with the required types in §9) is deferred. Its
+  agreement status stays "not yet assessed". The status rules are unchanged, so labels
+  collected later can still assess the run.
+- **Label.** Every judge-based metric of that run (behaviour pass, secondary strict pass,
+  key-fact accuracy, citation precision and sentence-level support, must_not_contain, and
+  each hypothesis status that rests on judge labels) is reported as "LLM judge only, not
+  human-validated", in the run summary and in any write-up of it. The summary applies this
+  label to every judge run whose status is not "reliable", and states for each hypothesis
+  whether its status rests on judge labels, on code, or on neither.
+- **Targeted check dropped.** The targeted H1 check (§8d) is dropped for that run. H1's
+  proposed status therefore rests on the judge's labels alone.
+- **Discarded-output reading.** For that run, the discarded model output (d016 and d098
+  for H2b; d058 and d086 for H6) is read by the coding agent instead of a person, with the
+  same vocabulary (H2b: `off_topic`, `on_topic`, `no_substantive_content`; H6:
+  `real_content`, `nothing_to_work_with`). Each reading is recorded with `reader: agent`
+  and reported as "agent reading, not human". It is still never judge input and never a
+  metric.

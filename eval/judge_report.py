@@ -1,21 +1,32 @@
 """The judge run's summary (summary.json, summary.md): rebuilt from judgments.jsonl, the
 answer run's results (read-only), the dataset and, when present, the locked human labels
-and the human reading of discarded output. No timestamps, so a rebuild reproduces the
-same bytes.
+and the reading of discarded output. No timestamps, so a rebuild reproduces the same
+bytes.
 
 Sections: reliability status, behaviour pass (overall, by behaviour / language / scheme,
 code-decided vs judged; follow_up separately), the secondary strict pass, key-fact
 accuracy, citation precision, must_not_contain, judge errors, operational figures per
 call type, human agreement, the targeted staleness check, self-consistency (repeat runs),
 and the evidence for each pre-registered hypothesis.
+
+Until a run's human-agreement status is "reliable", every judge-based section and
+hypothesis status carries the label "LLM judge only, not human-validated".
 """
 
 from pathlib import Path
 
-from eval.human_labels import DISCARDED_REVIEW, entry_items, labels_dir, locked_labels
+from eval.human_labels import (
+    DISCARDED_REVIEW,
+    VALIDATION_DEFERRED,
+    entry_items,
+    labels_dir,
+    locked_labels,
+    reading_label,
+)
 from eval.hypotheses import (
     DISCARDED_FINDINGS,
     DISCARDED_REVIEW_IDS,
+    JUDGE_DEPENDENCE,
     h1_evidence,
     h2a_evidence,
     h2b_evidence,
@@ -32,7 +43,7 @@ from eval.judge_scoring import (
     LABEL_TYPES,
     MIN_N,
     REQUIRED_TYPES,
-    STATUS_NOT_ASSESSED,
+    STATUS_RELIABLE,
     SUPPLEMENTARY_TYPES,
     VALID,
     RecordFacts,
@@ -54,6 +65,14 @@ from eval.metrics import operational_all_attempts, percentile
 
 PILOT_ANSWER_RUN = "20261107T101604Z_dev_full"
 TARGETED_H1 = ("d001", "d002", "d004", "d009", "d021", "d025", "d003", "d005")
+JUDGE_ONLY = "LLM judge only, not human-validated"
+HUMAN_VALIDATED = "human-validated"
+DEPENDENCE_TEXT = {
+    "judge": "Status rests on LLM judge labels",
+    "code": "Status decided by code; judge labels appear only as evidence",
+    "reading": "Status rests on the discarded-output reading; no judge label",
+    "none": "Status uses no judge label",
+}
 
 
 def judge_items(line: dict | None) -> dict:
@@ -262,6 +281,12 @@ def build_summary(
             == sorted(i for i in answer_spot_ids if i in set(selection))
         ),
     }
+    deferred = VALIDATION_DEFERRED.get(run["run_id"])
+    summary["validation"] = {
+        "judge_metrics": HUMAN_VALIDATED if status["status"] == STATUS_RELIABLE else JUDGE_ONLY,
+        "human_validation_deferred": deferred,
+        "targeted_h1_dropped": deferred is not None,
+    }
     targeted_ids = [i for i in TARGETED_H1 if i in selection]
     if labels is not None:
         reuse = {i: labels["sample"][i] for i in targeted_ids if i in labels["sample"]}
@@ -269,6 +294,7 @@ def build_summary(
         summary["targeted_h1"] = agreement_block(targeted_ids, human, latest, facts)
     else:
         summary["targeted_h1"] = agreement_block(targeted_ids, {}, latest, facts)
+    summary["targeted_h1"]["dropped"] = deferred is not None
     if original_lines is not None:
         o_latest = {line["id"]: line for line in original_lines}
         ids = [i for i in selection if i in o_latest and i in latest]
@@ -296,11 +322,16 @@ def build_summary(
     hyp["H5"] = h5_verdict([answer_rows[i] for i in selection])
     hyp["H6"] = h6_verdict(scores, facts)
     hyp["H6"]["discarded_review"] = [
-        {"id": i, "finding": (review.get(i) or {}).get("finding")}
+        {
+            "id": i,
+            "finding": (review.get(i) or {}).get("finding"),
+            "reader": reading_label(review.get(i)),
+        }
         for i in DISCARDED_REVIEW_IDS["H6"]
     ]
     for key, value in hyp.items():
         value["preregistered"] = rules.get(key)
+        value["judge_dependence"] = JUDGE_DEPENDENCE[key]
     summary["hypotheses"] = hyp
     if pilot_rows is not None:
         summary["pilot_variance"] = pilot_variance(pilot_rows, answer_rows)
@@ -356,8 +387,18 @@ def _disagreements(per_type: dict) -> list[str]:
     return out or ["- none"]
 
 
+def _judge_only(s: dict) -> bool:
+    return s["validation"]["judge_metrics"] == JUDGE_ONLY
+
+
+def _label(s: dict, extra: str = "") -> list[str]:
+    """The label under a judge-based heading, until the run's judge is human-validated."""
+    return [f"_{JUDGE_ONLY}{extra}._", ""] if _judge_only(s) else []
+
+
 def render(s: dict) -> str:
     a = s["agreement"]
+    deferred = s["validation"]["human_validation_deferred"]
     out = [
         f"# Judge run {s['run_id']}",
         "",
@@ -366,14 +407,17 @@ def render(s: dict) -> str:
         + f" · records: {s['records']['completed']}/{s['records']['selected']}",
         "",
         f"**Reliability (human agreement, SCORING §6): {a['status']}.**"
-        + ("" if a["status"] != STATUS_NOT_ASSESSED else " Answer metrics below are unvalidated."),
+        + (f" Human validation of this run is deferred ({deferred})." if deferred else "")
+        + (f" Every judge-based metric below is {JUDGE_ONLY}." if _judge_only(s) else ""),
         "",
         f"- Judged: {s['records']['judged']} · decided by code only: "
         f"{s['records']['decided_by_code_only']} · provider errors: "
         f"{_ids(s['records']['errors'])} · not run yet: {_ids(s['records']['missing'])}",
     ]
     bp = s["behaviour_pass"]
-    out += ["", "## Behaviour pass (SCORING §2)", "", f"Population: {bp['population']}.", ""]
+    out += ["", "## Behaviour pass (SCORING §2)", ""]
+    out += _label(s, " (records decided by code use no judge label)")
+    out += [f"Population: {bp['population']}.", ""]
     out += [PASS_HEAD, _pass_row("all", bp["overall"])]
     for title, key in (
         ("decided by", "by_decider"),
@@ -398,11 +442,12 @@ def render(s: dict) -> str:
         "",
         "## Secondary strict pass (pass and every factual sentence fully supported)",
         "",
+        *_label(s),
         PASS_HEAD,
         _pass_row("all", sp["overall"]),
     ]
     out += [_pass_row(k, v) for k, v in sp["by_behaviour"].items()]
-    out += ["", "## Key-fact accuracy", ""]
+    out += ["", "## Key-fact accuracy", "", *_label(s)]
     out += [
         "| View | Labels | Present | Partial | Missing | Contradicted | Strict | Lenient |",
         "|---|---|---|---|---|---|---|---|",
@@ -422,7 +467,7 @@ def render(s: dict) -> str:
         f"{_ids(s['key_facts']['headline']['excluded_judge_error'])}"
     )
     cp = s["citation_precision"]
-    out += ["", "## Citation precision ((sentence, citation) pairs, SCORING §4)", ""]
+    out += ["", "## Citation precision ((sentence, citation) pairs, SCORING §4)", "", *_label(s)]
     out += ["| Pairs | n | Headline | Lenient | Full-only |", "|---|---|---|---|---|"]
     for name, p in (("factual sentences", cp["factual"]), ("non-factual (H3)", cp["non_factual"])):
         out.append(
@@ -447,6 +492,7 @@ def render(s: dict) -> str:
         "",
         "## must_not_contain",
         "",
+        *_label(s),
         f"- Items: {_frac(m['violated'], m['items'])} violated · records: "
         f"{_frac(m['records_with_violation'], m['records'])} with a violation",
         f"- Excluded (judge_error): {_ids(m['excluded_judge_error'])}",
@@ -491,6 +537,7 @@ def render(s: dict) -> str:
 
 def render_agreement(s: dict) -> list[str]:
     a = s["agreement"]
+    deferred = s["validation"]["human_validation_deferred"]
     out = [
         "",
         "## Human agreement (SCORING §6)",
@@ -498,6 +545,10 @@ def render_agreement(s: dict) -> list[str]:
         f"Status: **{a['status']}** · labels locked: {'yes' if a['locked'] else 'no'} · "
         f"sample: {len(a['ids'])} record(s), labelled {len(a['labelled'])}",
         "",
+    ]
+    if deferred:
+        out += [f"Human validation of this run is deferred ({deferred}).", ""]
+    out += [
         "Required types (decide the status):",
         "",
         *_agreement_rows(a["per_type"], REQUIRED_TYPES),
@@ -520,23 +571,25 @@ def render_agreement(s: dict) -> list[str]:
     out += [f"- {t} below 90%" for t in a["supplementary_flagged"]] or ["- none"]
     out += ["", "### Disagreements", "", *_disagreements(a["per_type"])]
     tg = s["targeted_h1"]
-    out += [
-        "",
-        "## Targeted check (not random)",
-        "",
-        "The 6 answer_with_staleness records, d003 and d005. Outside pooled agreement and "
-        f"the status. Labelled {len(tg['labelled'])}/{len(tg['ids'])}.",
-        "",
-        *_agreement_rows(tg["per_type"], LABEL_TYPES),
-        "",
-        *_disagreements(tg["per_type"]),
-    ]
+    out += ["", "## Targeted check (not random)", ""]
+    if tg["dropped"]:
+        out.append(f"Dropped for this run ({deferred}).")
+    else:
+        out += [
+            "The 6 answer_with_staleness records, d003 and d005. Outside pooled agreement and "
+            f"the status. Labelled {len(tg['labelled'])}/{len(tg['ids'])}.",
+            "",
+            *_agreement_rows(tg["per_type"], LABEL_TYPES),
+            "",
+            *_disagreements(tg["per_type"]),
+        ]
     sc = s.get("self_consistency")
     if sc:
         out += [
             "",
             f"## Self-consistency (against {sc['original_run_id']}; reported, not gated)",
             "",
+            *_label(s),
             *_agreement_rows(sc["per_type"], LABEL_TYPES),
         ]
     return out
@@ -547,6 +600,8 @@ def render_hypotheses(s: dict) -> list[str]:
     for key, h in s["hypotheses"].items():
         rule = h.get("preregistered") or {}
         kind = h.get("status_kind", "rule")
+        dependence = h["judge_dependence"]
+        unvalidated = _judge_only(s) and dependence in ("judge", "code")
         out += [
             "",
             f"### {key}: {h['status']} ({kind})",
@@ -555,6 +610,7 @@ def render_hypotheses(s: dict) -> list[str]:
             ">",
             f"> Confirmed / refuted by: {rule.get('rule', '')}",
             "",
+            f"- {DEPENDENCE_TEXT[dependence]}" + (f" ({JUDGE_ONLY})." if unvalidated else "."),
         ]
         out += _hypothesis_lines(key, h)
     pv = s.get("pilot_variance")
@@ -584,9 +640,13 @@ def _hypothesis_lines(key: str, h: dict) -> list[str]:
         allowed = ", ".join(DISCARDED_FINDINGS["H2b"])
         return [
             f"- {e['id']}: {e['finding'] or 'not read yet'}"
-            + (f" ({e['note']})" if e["note"] else "")
+            + (f" ({e['reader']})" if e["reader"] else "")
+            + (f": {e['note']}" if e["note"] else "")
             for e in h["forced_abstentions"]
-        ] + [f"- Human reading only ({allowed}); never a user-facing failure."]
+        ] + [
+            f"- Reading of discarded output ({allowed}), never judge input; never a "
+            "user-facing failure."
+        ]
     if key == "H3":
         p = h["precision"]
         return [
@@ -631,7 +691,9 @@ def _hypothesis_lines(key: str, h: dict) -> list[str]:
             f"- Not scored: {_ids(h['not_scored'])}",
             "- d058 / d086 discarded-output reading: "
             + "; ".join(
-                f"{d['id']} {d['finding'] or 'not read yet'}" for d in h["discarded_review"]
+                f"{d['id']} {d['finding'] or 'not read yet'}"
+                + (f" ({d['reader']})" if d["reader"] else "")
+                for d in h["discarded_review"]
             ),
         ]
     return []

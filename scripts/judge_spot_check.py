@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from eval.dataset import authorize_split  # noqa: E402
 from eval.human_labels import (  # noqa: E402
     DISCARDED_REVIEW,
+    READER_HUMAN,
     append_label,
     labels_dir,
     labels_path,
@@ -320,8 +321,10 @@ def review_discarded(
     *,
     ask: Ask = input,
     show: Show = print,
+    reader: str = READER_HUMAN,
 ) -> int:
-    """Human-only reading of discarded model output; the answer run is read-only."""
+    """Reading of discarded model output, by a person unless `reader` says otherwise (an
+    agent reading needs a SCORING.md amendment); the answer run is read-only."""
     from eval.run_eval import load_results
 
     rows, _, _ = load_results(reports_root / answer_run_id / "results.jsonl")
@@ -353,6 +356,7 @@ def review_discarded(
                     "finding": finding,
                     "note": ask("Note: ").strip(),
                     "labeller": labeller,
+                    "reader": reader,
                     "labelled_at": _now(),
                 },
             )

@@ -1,5 +1,6 @@
 """Human spot-check helper (scripts/judge_spot_check.py): blind labelling, the targeted
-check, locking and agreement, and the human-only reading of discarded model output."""
+check, locking and agreement, the reading of discarded model output (and who read it), and
+runs whose human validation is deferred."""
 
 import builtins
 import json
@@ -10,9 +11,19 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+import eval.judge_report as jr
 import eval.run_judge as rj
 import scripts.judge_spot_check as sc
-from eval.human_labels import labels_path, load_labels, lock_path
+from eval.dataset import EVAL_DIR
+from eval.human_labels import (
+    READER_AGENT,
+    VALIDATION_DEFERRED,
+    append_label,
+    labels_dir,
+    labels_path,
+    load_labels,
+    lock_path,
+)
 from tests.judge_fakes import (
     ANSWER_RUN,
     GROQ_KEY,
@@ -186,7 +197,7 @@ def test_labels_edited_after_the_lock_are_not_used(judged: dict) -> None:
     assert summary["agreement"]["locked"] is False
 
 
-def test_the_discarded_review_reads_only_its_four_records(tmp_path: Path) -> None:
+def discarded_answer_run(tmp_path: Path) -> tuple[Path, Path]:
     out = tmp_path / "runs"
     run_dir = out / ANSWER_RUN
     run_dir.mkdir(parents=True)
@@ -196,6 +207,16 @@ def test_the_discarded_review_reads_only_its_four_records(tmp_path: Path) -> Non
     (run_dir / "results.jsonl").write_text(
         "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8"
     )
+    return out, run_dir
+
+
+def review_entries(out: Path) -> list[dict]:
+    review = out / "human_labels" / "discarded_review.jsonl"
+    return [json.loads(x) for x in review.read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_discarded_review_reads_only_its_four_records(tmp_path: Path) -> None:
+    out, run_dir = discarded_answer_run(tmp_path)
     before = snapshot(run_dir)
     shown: list[str] = []
     answers = iter(["1", "first note", "2", "", "1", "", "2", ""])
@@ -203,15 +224,90 @@ def test_the_discarded_review_reads_only_its_four_records(tmp_path: Path) -> Non
     assert snapshot(run_dir) == before
     text = "\n".join(shown)
     assert "NOT_THESE" not in text and "SENTINEL_DISCARDED" in text
-    review = out / "human_labels" / "discarded_review.jsonl"
-    entries = [json.loads(x) for x in review.read_text(encoding="utf-8").splitlines()]
+    entries = review_entries(out)
     assert [(e["id"], e["hypothesis"], e["finding"]) for e in entries] == [
         ("d016", "H2b", "off_topic"),
         ("d098", "H2b", "on_topic"),
         ("d058", "H6", "real_content"),
         ("d086", "H6", "nothing_to_work_with"),
     ]
+    assert {e["reader"] for e in entries} == {"human"}
     assert not [p for p in out.iterdir() if "judge" in p.name]
+
+
+def test_an_agent_reading_is_recorded_as_such_with_the_same_vocabulary(tmp_path: Path) -> None:
+    out, _ = discarded_answer_run(tmp_path)
+    answers = iter(["9", "3", "", "3", "", "2", "", "2", ""])  # "9" is not in the vocabulary
+    sc.review_discarded(
+        ANSWER_RUN,
+        out,
+        "agent",
+        ask=lambda _p: next(answers),
+        show=lambda _s: None,
+        reader=READER_AGENT,
+    )
+    entries = review_entries(out)
+    assert [(e["id"], e["finding"], e["reader"]) for e in entries] == [
+        ("d016", "no_substantive_content", "agent"),
+        ("d098", "no_substantive_content", "agent"),
+        ("d058", "nothing_to_work_with", "agent"),
+        ("d086", "nothing_to_work_with", "agent"),
+    ]
+
+
+def summarize(env: dict) -> tuple[dict, str]:
+    argv = ["--file", str(env["dev"]), "--out", str(env["out"]), "--summarize", env["judge_id"]]
+    assert rj.main(argv) == 0
+    summary = json.loads((env["judge_dir"] / "summary.json").read_text(encoding="utf-8"))
+    return summary, (env["judge_dir"] / "summary.md").read_text(encoding="utf-8")
+
+
+def test_the_summary_says_who_read_each_discarded_output(judged: dict) -> None:
+    entry = {"id": "d058", "hypothesis": "H6", "finding": "nothing_to_work_with", "note": ""}
+    append_label(labels_dir(judged["out"]) / "discarded_review.jsonl", entry | {"reader": "agent"})
+    summary, md = summarize(judged)
+    assert summary["hypotheses"]["H6"]["discarded_review"] == [
+        {"id": "d058", "finding": "nothing_to_work_with", "reader": "agent reading, not human"},
+        {"id": "d086", "finding": None, "reader": None},
+    ]
+    assert (
+        "- d058 / d086 discarded-output reading: d058 nothing_to_work_with "
+        "(agent reading, not human); d086 not read yet"
+    ) in md
+
+
+def test_a_deferred_run_stays_not_assessed_labelled_and_drops_the_targeted_check(
+    judged: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jr, "VALIDATION_DEFERRED", {judged["judge_id"]: "SCORING §10, 2026-11-28"})
+    summary, md = summarize(judged)
+    assert summary["agreement"]["status"] == "not yet assessed"
+    assert summary["validation"] == {
+        "judge_metrics": "LLM judge only, not human-validated",
+        "human_validation_deferred": "SCORING §10, 2026-11-28",
+        "targeted_h1_dropped": True,
+    }
+    assert summary["targeted_h1"]["dropped"] is True
+    assert (
+        "**Reliability (human agreement, SCORING §6): not yet assessed.** Human validation of "
+        "this run is deferred (SCORING §10, 2026-11-28). Every judge-based metric below is "
+        "LLM judge only, not human-validated."
+    ) in md
+    targeted = md.split("## Targeted check (not random)")[1].split("##")[0]
+    assert targeted.strip() == "Dropped for this run (SCORING §10, 2026-11-28)."
+    assert md.count("Human validation of this run is deferred") == 2  # status + agreement
+
+
+def test_every_deferred_run_is_named_in_its_scoring_amendment() -> None:
+    scoring = (EVAL_DIR / "SCORING.md").read_text(encoding="utf-8")
+    assert VALIDATION_DEFERRED
+    for run_id, ref in VALIDATION_DEFERRED.items():
+        section, date = ref.removeprefix("SCORING §").split(", ")
+        heading = f"\n## {section}. Amendment, {date} "
+        assert heading in scoring, ref
+        amendment = scoring.split(heading)[1].split("\n## ")[0]
+        assert f"`{run_id}`" in amendment
+        assert "agent reading, not human" in amendment and "deferred" in amendment
 
 
 def test_people_are_not_asked_whether_a_sentence_makes_a_factual_claim(judged: dict) -> None:
