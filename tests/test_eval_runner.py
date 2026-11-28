@@ -13,6 +13,7 @@ import re
 import signal
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -338,6 +339,86 @@ def test_resume_after_a_crash_runs_only_the_missing_records(env: dict) -> None:
     run, rows, summary = read(run_dir)
     assert run["status"] == "complete" and [r["id"] for r in rows] == IDS
     assert summary["retrieval"]["headline"]["mrr_at_10"] == pytest.approx(0.375)
+
+
+def test_retrieval_flags_choose_the_variant_and_are_fingerprinted(
+    env: dict, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[tuple[str, bool]] = []
+
+    def capture(fake: FakeRetriever):  # noqa: ANN202
+        def make(settings, _indexed, _stack):  # noqa: ANN001, ANN202
+            seen.append((settings.retrieval_mode, settings.retrieval_rerank))
+            return fake
+
+        return make
+
+    argv = ["--retrieval-only", "--file", str(env["dev"]), "--out", str(env["out"])]
+    flags = ["--retrieval-mode", "hybrid", "--rerank"]
+    with pytest.raises(RuntimeError, match="boom"):
+        runner.main([*argv, *flags], retriever_factory=capture(FakeRetriever(fail_at=5)))
+    assert seen == [("hybrid", True)]
+    (run_dir,) = run_dirs(env["out"])
+    run = read(run_dir)[0]
+    fp = run["fingerprint"]
+    assert (fp["settings"]["retrieval_mode"], fp["settings"]["retrieval_rerank"]) == (
+        "hybrid",
+        True,
+    )
+    assert fp["reranker"] == {
+        "reranker_model": "BAAI/bge-reranker-v2-m3",
+        "reranker_revision": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+        "reranker_max_length": 1024,
+    }
+    assert set(run["settings"]) == {*runner.RECORDED_SETTINGS, *runner.RECORDED_RERANKER_SETTINGS}
+
+    resume = ["--resume", run_dir.name, "--file", str(env["dev"]), "--out", str(env["out"])]
+    assert runner.main(resume, retriever_factory=never_retrieve) == 1  # flags left out
+    err = capsys.readouterr().err
+    assert "settings.retrieval_mode" in err and "settings.retrieval_rerank" in err
+    assert runner.main([*resume, *flags], retriever_factory=capture(FakeRetriever())) == 0
+    assert read(run_dir)[0]["status"] == "complete"
+
+
+def test_a_dense_run_records_no_reranker(env: dict) -> None:
+    assert start(env, FakeRetriever()) == 0
+    (run_dir,) = run_dirs(env["out"])
+    run, rows, _ = read(run_dir)
+    assert "reranker" not in run["fingerprint"]
+    assert run["fingerprint"]["settings"]["retrieval_mode"] == "dense"
+    assert not any("rerank" in r for r in rows)
+
+
+def test_reranking_details_are_recorded_per_record() -> None:
+    from app.retrieval.dense import RerankInfo
+
+    record = SimpleNamespace(
+        id="d001",
+        question="q",
+        status="ready",
+        expected_behaviour="answer",
+        language="en",
+        script="Latn",
+        categories=[],
+        expected_schemes=["pmay_u"],
+        gold_mode="any",
+        gold_chunk_ids=["u01"],
+    )
+    scope = Scope(mode="unscoped", schemes=sorted(DOCS), per_scheme=True)
+    chunks = [RetrievedChunk(payload=payload("u01", "pmay_u"), score=1.0)]
+    info = RerankInfo(candidates=60, truncated=["u07"])
+    pipeline = Retrieval(
+        scope=scope, chunks=chunks, queried=sorted(DOCS), hits_per_scheme={}, rerank=info
+    )
+    row = runner.retrieval_row(record, pipeline, pipeline)
+    assert row["rerank"] == {"candidates": 60, "truncated": ["u07"]}
+    assert list(row)[-2:] == ["rerank", "completed_at"]
+
+
+def test_retrieval_flags_do_not_apply_to_summarize(env: dict) -> None:
+    argv = ["--summarize", "20260101T000000Z_dev_retrieval", "--rerank", "--out", str(env["out"])]
+    with pytest.raises(SystemExit):
+        runner.main(argv)
 
 
 def test_ctrl_c_leaves_a_partial_run_that_resumes(env: dict) -> None:

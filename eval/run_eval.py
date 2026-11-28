@@ -3,6 +3,7 @@ code-only checks; no judge).
 
     uv run python -m eval.run_eval --retrieval-only                      # every dev record
     uv run python -m eval.run_eval --retrieval-only --ids d031,d070      # or --limit 5
+    uv run python -m eval.run_eval --retrieval-only --retrieval-mode hybrid --rerank
     uv run python -m eval.run_eval                                       # full mode (Groq)
     uv run python -m eval.run_eval --limit 5 --max-requests 12           # full-mode pilot
     uv run python -m eval.run_eval --resume <run_id>
@@ -33,9 +34,15 @@ Run folder (dev: eval/reports/<run_id>/; test: under --out, outside the reposito
   fields empty. Entries are only ever added, so recorded verdicts are kept; --summarize
   does not touch it.
 
+--retrieval-mode (dense | hybrid) and --rerank override the retrieval settings for one
+invocation (app/retrieval/factory.py builds the retriever); they are part of the
+fingerprint, so a resume needs the same flags. A reranking run's rows also record how many
+candidates were reranked and which chunks' pairs were truncated.
+
 --resume continues an interrupted run only if its fingerprint is unchanged: dataset,
-record selection, source code, retrieval settings, metric cut-offs, index files and, in
-full mode, the LLM settings, prompt file and source notices. It runs the records with no
+record selection, source code, retrieval settings (and the reranker's model, revision and
+length limit when reranking), metric cut-offs, index files and, in full mode, the LLM
+settings, prompt file and source notices. It runs the records with no
 result yet and, in full mode, those whose last result was a provider error.
 --split test passes the shared gate (eval.dataset.authorize_split) before anything is
 loaded or read, needs --out outside the repository, and adds one content-free line to
@@ -123,12 +130,18 @@ FINGERPRINT_SETTINGS = (
     "retrieval_top_k",
     "retrieval_per_scheme_k",
     "retrieval_min_per_scheme",
+    "retrieval_mode",
+    "retrieval_rerank",
+    "retrieval_candidates_k",
+    "retrieval_rrf_k",
     "embedding_model",
     "embedding_revision",
     "embedding_device",
     "qdrant_collection",
 )
 RECORDED_SETTINGS = (*FINGERPRINT_SETTINGS, "embedding_batch_size")
+RERANKER_FINGERPRINT_SETTINGS = ("reranker_model", "reranker_revision", "reranker_max_length")
+RECORDED_RERANKER_SETTINGS = (*RERANKER_FINGERPRINT_SETTINGS, "reranker_batch_size")
 LLM_FINGERPRINT_SETTINGS = (
     "llm_provider",
     "groq_model",
@@ -393,6 +406,8 @@ def fingerprint(
             "documents": current_documents(settings),
         },
     }
+    if settings.retrieval_rerank:
+        fp["reranker"] = {key: getattr(settings, key) for key in RERANKER_FINGERPRINT_SETTINGS}
     if mode == MODE_FULL:
         fp["llm"] = llm_fingerprint(settings)
     fp["code_sha256"] = code_fingerprint()
@@ -416,17 +431,26 @@ class CachedEmbedder:
 
 
 def make_retriever(settings: Settings, indexed: list[str], stack: ExitStack) -> object:
-    """The pipeline's own DenseRetriever over BGE-M3 and the local Qdrant store."""
+    """The pipeline's own retriever (app.retrieval.factory) over BGE-M3, the local Qdrant
+    store and, when the settings ask for it, the reranker."""
     from app.embeddings.bge_m3 import BGEM3Embedder
-    from app.retrieval.dense import DenseRetriever
+    from app.retrieval.factory import build_retriever
     from app.vectorstore import open_client
 
     print("Loading embedding model…", file=sys.stderr)
+    reranker = None
     with quiet_progress_bars():
         embedder = CachedEmbedder(BGEM3Embedder(settings))
         embedder.inner.embed_query("warm-up")  # the first call is slow; keep it out of timings
+        if settings.retrieval_rerank:
+            from app.retrieval.rerank import BGEReranker, Reranker
+
+            print("Loading reranker…", file=sys.stderr)
+            scorer = BGEReranker(settings)
+            scorer.score("warm-up", ["warm-up"])  # likewise
+            reranker = Reranker(scorer, settings.reranker_max_length)
     client = stack.enter_context(open_client(settings))
-    return DenseRetriever(client, embedder, settings, indexed)
+    return build_retriever(client, embedder, settings, indexed, reranker=reranker)
 
 
 def make_llm(settings: Settings) -> object:
@@ -493,7 +517,7 @@ def retrieval_row(record: EvalQuestion, pipeline: object, ranked: object) -> dic
     ]
     context = [c.chunk_id for c in pipeline.chunks]
     gold = record.gold_chunk_ids
-    return {
+    row = {
         "id": record.id,
         "question": record.question,
         "record_status": record.status,
@@ -518,8 +542,12 @@ def retrieval_row(record: EvalQuestion, pipeline: object, ranked: object) -> dic
             else None
         ),
         "timings_ms": {"retrieval": pipeline.duration_ms},
-        "completed_at": _now(),
     }
+    rerank = getattr(pipeline, "rerank", None)  # only when a reranker ran
+    if rerank is not None:
+        row["rerank"] = {"candidates": rerank.candidates, "truncated": list(rerank.truncated)}
+    row["completed_at"] = _now()
+    return row
 
 
 def full_row(
@@ -1267,6 +1295,12 @@ def main(
     )
     parser.add_argument("--ids", help="comma-separated record ids (new runs only)")
     parser.add_argument("--limit", type=int, help="first N selected records (new runs only)")
+    parser.add_argument(
+        "--retrieval-mode", choices=("dense", "hybrid"), help="override RETRIEVAL_MODE"
+    )
+    parser.add_argument(
+        "--rerank", action="store_true", help="rerank with the cross-encoder (RETRIEVAL_RERANK)"
+    )
     pacing = parser.add_argument_group("full mode pacing (each invocation)")
     pacing.add_argument("--tpm", type=int, help=f"tokens per minute (default {DEFAULT_TPM})")
     pacing.add_argument("--rpd", type=int, help=f"requests per day (default {DEFAULT_RPD})")
@@ -1287,6 +1321,8 @@ def main(
         parser.error("--ids and --limit apply to new runs only")
     if existing and args.retrieval_only:
         parser.error("--retrieval-only applies to new runs only (a run keeps its mode)")
+    if args.summarize and (args.retrieval_mode or args.rerank):
+        parser.error("--retrieval-mode and --rerank do not apply to --summarize")
     if existing and not RUN_ID.fullmatch(existing):
         parser.error(f"not a run id: {existing!r}")
     if existing and RUN_ID.fullmatch(existing).group(1) != args.split:
@@ -1389,8 +1425,18 @@ def _close(llm: object) -> None:
         close()
 
 
+def retrieval_overrides(settings: Settings, args: argparse.Namespace) -> Settings:
+    """--retrieval-mode / --rerank for this invocation; the fingerprint records them."""
+    update: dict = {}
+    if getattr(args, "retrieval_mode", None):
+        update["retrieval_mode"] = args.retrieval_mode
+    if getattr(args, "rerank", False):
+        update["retrieval_rerank"] = True
+    return settings.model_copy(update=update) if update else settings
+
+
 def run_or_resume(args: argparse.Namespace, path: Path, out_root: Path, backends: Backends) -> int:
-    settings = get_settings()
+    settings = retrieval_overrides(get_settings(), args)
     try:
         chunks, chunk_source = current_chunks(settings)
     except GoldIndexError as exc:
@@ -1464,7 +1510,11 @@ def run_or_resume(args: argparse.Namespace, path: Path, out_root: Path, backends
         fp = fingerprint(
             settings, mode=mode, split=args.split, dataset_sha256=report.sha256, selection=selection
         )
-        recorded = RECORDED_SETTINGS + (RECORDED_LLM_SETTINGS if full is not None else ())
+        recorded = (
+            RECORDED_SETTINGS
+            + (RECORDED_RERANKER_SETTINGS if settings.retrieval_rerank else ())
+            + (RECORDED_LLM_SETTINGS if full is not None else ())
+        )
         run = {
             "run_id": run_id,
             "mode": mode,

@@ -73,12 +73,25 @@ class Settings(BaseSettings):
     embedding_device: str = "cpu"
     embedding_batch_size: int = 8
 
-    # --- Retrieval (step 4, dense only) ---
+    # --- Retrieval ---
     retrieval_top_k: int = 8  # final passages given to the LLM
     # Unscoped / multi-scheme questions: top N per scheme_id, then merged; every scheme
     # queried keeps at least `retrieval_min_per_scheme` chunks in the final set.
     retrieval_per_scheme_k: int = 3
     retrieval_min_per_scheme: int = 1
+    # dense: BGE-M3 dense vectors only (the default). hybrid: dense and sparse (BGE-M3
+    # lexical weights) searches per scheme, merged with Reciprocal Rank Fusion.
+    retrieval_mode: Literal["dense", "hybrid"] = "dense"
+    retrieval_rerank: bool = False  # rerank each scheme's candidates with the reranker
+    # Candidates per scheme taken from each search before fusion and reranking.
+    retrieval_candidates_k: int = 20
+    retrieval_rrf_k: int = 60  # RRF score = sum over the searches of 1 / (k + rank)
+
+    # --- Reranker (cross-encoder; loaded only when retrieval_rerank is true) ---
+    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    reranker_revision: str = "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"
+    reranker_max_length: int = 1024  # question + passage tokens; longer pairs are truncated
+    reranker_batch_size: int = 8
 
     # --- LLM ---
     llm_provider: Literal["groq"] = "groq"
@@ -98,6 +111,12 @@ class Settings(BaseSettings):
             raise ValueError("need 1 <= retrieval_min_per_scheme <= retrieval_per_scheme_k")
         if self.retrieval_per_scheme_k > self.retrieval_top_k:
             raise ValueError("retrieval_per_scheme_k must not exceed retrieval_top_k")
+        if self.retrieval_candidates_k < self.retrieval_per_scheme_k:
+            raise ValueError("retrieval_candidates_k must be at least retrieval_per_scheme_k")
+        if self.retrieval_rrf_k < 1:
+            raise ValueError("retrieval_rrf_k must be at least 1")
+        if self.reranker_max_length < 64 or self.reranker_batch_size < 1:
+            raise ValueError("need reranker_max_length >= 64 and reranker_batch_size >= 1")
         return self
 
     @field_validator("data_dir", "qdrant_path")

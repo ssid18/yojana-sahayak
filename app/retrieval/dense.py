@@ -1,4 +1,5 @@
-"""Dense-only retrieval (week 1 baseline). Every query filters `is_current=true`.
+"""Dense retrieval (the baseline) and the shared retrieval flow. Every query filters
+`is_current=true`.
 
 Scope (priority order):
 1. `--scheme <id>`: that scheme only (must be indexed).
@@ -10,6 +11,11 @@ Scope (priority order):
 Per-scheme retrieval: top `per_scheme_k` per scheme_id, then `merge_per_scheme`: each
 scheme's best `min_per_scheme` chunks are always kept, remaining slots up to `top_k`
 are filled by global score. Cosine scores from one model/collection are comparable.
+
+Each scheme's candidates come from `_pool` (here: the dense search; hybrid.py adds the
+sparse search and fusion). With a reranker, `retrieval_candidates_k` candidates per scheme
+are reranked first and the merge uses the reranker's scores, which are comparable across
+schemes for one question.
 
 Indexed schemes = scheme_ids with a current row in data/manifest.csv.
 """
@@ -47,6 +53,11 @@ class Scope(BaseModel):
     warning: str | None = None
 
 
+class RerankInfo(BaseModel):
+    candidates: int = 0  # candidates scored by the reranker, over every queried scheme
+    truncated: list[str] = []  # chunk ids whose question + passage exceeded the max length
+
+
 class Retrieval(BaseModel):
     scope: Scope
     chunks: list[RetrievedChunk]  # final set, score descending
@@ -54,6 +65,7 @@ class Retrieval(BaseModel):
     hits_per_scheme: dict[str, int]  # candidates returned per scheme before merging
     notes: list[str] = []
     duration_ms: float = 0.0
+    rerank: RerankInfo | None = None  # only when a reranker is used
 
 
 class ScopeError(ValueError):
@@ -138,30 +150,63 @@ def merge_per_scheme(
 
 
 class DenseRetriever:
-    def __init__(self, client, embedder, settings: Settings, indexed: list[str]) -> None:  # noqa: ANN001
+    def __init__(
+        self,
+        client,  # noqa: ANN001
+        embedder,  # noqa: ANN001
+        settings: Settings,
+        indexed: list[str],
+        reranker=None,  # noqa: ANN001 (app.retrieval.rerank.Reranker)
+    ) -> None:
         self.client = client
         self.embedder = embedder
         self.settings = settings
         self.indexed = sorted(indexed)
+        self.reranker = reranker
 
-    def _query(self, vector: list[float], scheme_id: str, limit: int) -> list[RetrievedChunk]:
+    def _filter(self, scheme_id: str):  # noqa: ANN202 (qdrant models.Filter, lazy import)
         from qdrant_client import models
 
-        flt = models.Filter(
+        return models.Filter(
             must=[
                 models.FieldCondition(key="is_current", match=models.MatchValue(value=True)),
                 models.FieldCondition(key="scheme_id", match=models.MatchValue(value=scheme_id)),
             ]
         )
+
+    def _search(self, query, using: str, scheme_id: str, limit: int) -> list[RetrievedChunk]:  # noqa: ANN001
         hits = self.client.query_points(
             self.settings.qdrant_collection,
-            query=vector,
-            using=DENSE,
-            query_filter=flt,
+            query=query,
+            using=using,
+            query_filter=self._filter(scheme_id),
             limit=limit,
             with_payload=True,
         ).points
         return [RetrievedChunk(payload=ChunkPayload(**h.payload), score=h.score) for h in hits]
+
+    def _query(self, vector: list[float], scheme_id: str, limit: int) -> list[RetrievedChunk]:
+        return self._search(vector, DENSE, scheme_id, limit)
+
+    def _pool(self, embedding, scheme_id: str, size: int) -> list[RetrievedChunk]:  # noqa: ANN001
+        """A scheme's best `size` candidates, best first."""
+        return self._query(embedding.dense, scheme_id, size)
+
+    def _candidates(
+        self,
+        question: str,
+        embedding,  # noqa: ANN001
+        scheme_id: str,
+        limit: int,
+        info: RerankInfo | None,
+    ) -> list[RetrievedChunk]:
+        if self.reranker is None:
+            return self._pool(embedding, scheme_id, limit)
+        pool = self._pool(embedding, scheme_id, max(limit, self.settings.retrieval_candidates_k))
+        ranked, truncated = self.reranker.rerank(question, pool)
+        info.candidates += len(pool)
+        info.truncated = sorted({*info.truncated, *truncated})
+        return ranked[:limit]
 
     def retrieve(
         self, question: str, scheme: str | None = None, top_k: int | None = None
@@ -172,11 +217,12 @@ class DenseRetriever:
         scope = resolve_scope(question, scheme, self.indexed)
         if not scope.schemes:
             return Retrieval(scope=scope, chunks=[], queried=[], hits_per_scheme={})
-        vector = self.embedder.embed_query(question).dense
+        embedding = self.embedder.embed_query(question)
+        info = RerankInfo() if self.reranker is not None else None
         results: dict[str, list[RetrievedChunk]] = {}
         limit = s.retrieval_per_scheme_k if scope.per_scheme else top_k
         for scheme_id in scope.schemes:
-            results[scheme_id] = self._query(vector, scheme_id, limit)
+            results[scheme_id] = self._candidates(question, embedding, scheme_id, limit, info)
         if scope.per_scheme:
             chunks, notes = merge_per_scheme(results, top_k, s.retrieval_min_per_scheme)
         else:
@@ -188,4 +234,5 @@ class DenseRetriever:
             hits_per_scheme={k: len(v) for k, v in results.items()},
             notes=notes,
             duration_ms=round((time.perf_counter() - started) * 1000, 1),
+            rerank=info,
         )

@@ -157,7 +157,8 @@ def main() -> int:
     from app.logging_config import configure_logging
     from app.rag.answer import answer_question, load_notices
     from app.rag.citations import qdrant_lookup
-    from app.retrieval.dense import DenseRetriever, ScopeError
+    from app.retrieval.dense import ScopeError
+    from app.retrieval.factory import build_retriever
     from app.vectorstore import open_client
     from ingestion.manifest import current_row, load_manifest
 
@@ -174,7 +175,7 @@ def main() -> int:
     llm = GroqProvider(settings)
 
     with open_client(settings) as client:
-        retriever = DenseRetriever(client, embedder, settings, indexed)
+        retriever = build_retriever(client, embedder, settings, indexed)
         lookup = qdrant_lookup(client, settings.qdrant_collection)
 
         def ask(question: str) -> None:

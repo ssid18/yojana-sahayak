@@ -8,6 +8,7 @@ python -m ingestion.run parse [--doc ID ...] [--include-hold]
 
 python -m ingestion.run chunk [--doc ID ...]          # dry run: chunks + report only
 python -m ingestion.run fetch-model                   # BGE-M3 weights, pinned revision
+python -m ingestion.run fetch-model --reranker        # bge-reranker-v2-m3, pinned revision
 python -m ingestion.run index [--doc ID ...] [--rechunk]  # embed + write Qdrant
 python -m ingestion.run verify [--doc ID ...]         # read-only index checks
 """
@@ -429,19 +430,28 @@ def _dir_bytes(path: Path) -> int:
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) if path.exists() else 0
 
 
-def cmd_fetch_model(settings: Settings) -> int:
-    """Download the pinned BGE-M3 weights (no ONNX copy) and report size and time."""
+def cmd_fetch_model(settings: Settings, *, reranker: bool = False) -> int:
+    """Download the pinned BGE-M3 weights (no ONNX copy), or with `reranker` the pinned
+    bge-reranker-v2-m3 weights, and report size and time."""
     from huggingface_hub.constants import HF_HUB_CACHE
 
-    from app.embeddings.bge_m3 import WEIGHT_FILES, fetch_weights
+    if reranker:
+        from app.retrieval.rerank import RERANKER_FILES as files_to_fetch
+        from app.retrieval.rerank import fetch_reranker_weights as fetch
 
-    repo_dir = Path(HF_HUB_CACHE) / f"models--{settings.embedding_model.replace('/', '--')}"
+        model = settings.reranker_model
+    else:
+        from app.embeddings.bge_m3 import WEIGHT_FILES as files_to_fetch
+        from app.embeddings.bge_m3 import fetch_weights as fetch
+
+        model = settings.embedding_model
+    repo_dir = Path(HF_HUB_CACHE) / f"models--{model.replace('/', '--')}"
     before = _dir_bytes(repo_dir)
     started = time.perf_counter()
-    path = fetch_weights(settings)
+    path = fetch(settings)
     elapsed = time.perf_counter() - started
     downloaded = _dir_bytes(repo_dir) - before
-    files = {name: (path / name).stat().st_size for name in WEIGHT_FILES}
+    files = {name: (path / name).stat().st_size for name in files_to_fetch}
     print(f"Snapshot: {path}")
     for name, size in files.items():
         print(f"  {name:28s} {size / 1e6:10.1f} MB")
@@ -597,7 +607,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     manual.add_argument("--doc", required=True)
     chunk = sub.add_parser("chunk", help="dry run: chunk approved documents, no embedding/Qdrant")
     chunk.add_argument("--doc", action="append", dest="docs", help="limit to doc_id (repeatable)")
-    sub.add_parser("fetch-model", help="download the pinned BGE-M3 weights (no ONNX copy)")
+    fetch_model = sub.add_parser(
+        "fetch-model", help="download the pinned BGE-M3 weights (no ONNX copy)"
+    )
+    fetch_model.add_argument(
+        "--reranker", action="store_true", help="download the pinned reranker weights instead"
+    )
     index = sub.add_parser("index", help="embed reviewed chunks and write them to Qdrant")
     index.add_argument("--doc", action="append", dest="docs", help="limit to doc_id (repeatable)")
     index.add_argument(
@@ -618,7 +633,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "chunk":
         return cmd_chunk(settings, args.docs)
     if args.command == "fetch-model":
-        return cmd_fetch_model(settings)
+        return cmd_fetch_model(settings, reranker=args.reranker)
     if args.command == "index":
         return cmd_index(settings, args.docs, rechunk=args.rechunk)
     if args.command == "verify":
