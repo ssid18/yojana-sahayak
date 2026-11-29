@@ -37,6 +37,10 @@ abstains when the documents don't cover the question.
 - Dense retrieval over current chunks only. A question naming a scheme searches that
   scheme; otherwise each scheme is searched separately (top 3 each) and merged to 8
   passages, keeping at least one per scheme.
+- Two retrieval options, both off by default (`RETRIEVAL_MODE=hybrid`,
+  `RETRIEVAL_RERANK=true`): hybrid search (dense and BGE-M3 lexical search, fused with
+  Reciprocal Rank Fusion) and a cross-encoder reranker (`BAAI/bge-reranker-v2-m3`,
+  on CPU, weights via `python -m ingestion.run fetch-model --reranker`).
 - Generation with `openai/gpt-oss-120b` on Groq, temperature 0, with a strict JSON schema:
   a list of sentences, each marked factual or not, with the chunk IDs it cites.
 - Code checks every citation before an answer is shown: a factual sentence must cite a
@@ -90,6 +94,25 @@ All figures come from the dev set. The held-out test set has not been run.
 | Hinglish | 5 | 20.0% | 0.229 | 40.0% |
 
 The language groups other than English have 5 questions each, so they are directional only.
+
+**Retrieval options**, compared with that baseline over the same 78 questions (dense is the
+default; each option was run once):
+
+| Variant | Recall@5 | MRR@10 | Gold passage reached the LLM | Recall@5 up / down (questions) | Median retrieval time |
+|---|---:|---:|---:|---:|---:|
+| Dense (default) | 84.0% | 0.742 | 91.0% | – | 0.6 s |
+| Hybrid | 77.6% | 0.664 | 88.5% | 4 / 8 | 0.6 s |
+| Dense + reranker | 91.7% | 0.845 | 94.9% | 7 / 0 | 82 s |
+| Hybrid + reranker | 94.2% | 0.862 | 96.2% | 9 / 0 | 75 s |
+
+- Hybrid + reranker beats dense + reranker in Recall@5 on two questions, both in the
+  5-question romanised Hindi and Hinglish groups. On English and Hindi the two improve the
+  same four questions and make none worse, so the dev set does not separate them there.
+- Reranking improves retrieval but takes over a minute per question on the CPU used here,
+  so it is not usable interactively; hybrid without reranking was worse than dense.
+- Up to 20 candidates are reranked per scheme searched. Median times are over all 89
+  questions, without one that stalled for ten hours in the dense + reranker run (probably
+  machine sleep).
 
 **Answers** (full run over all 89 questions): 77 answered, 12 abstained. Of the 9
 questions that should get no answer, 8 did.
