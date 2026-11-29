@@ -11,7 +11,7 @@ import pytest
 import eval.compare_retrieval as cr
 
 BASE = "20261106T131855Z_dev_retrieval"
-SELECTION = ["d1", "d2", "d3", "d4", "d5"]
+SELECTION = ["d1", "d2", "d3", "d4", "d5", "d6"]
 
 
 def row(
@@ -59,6 +59,7 @@ def baseline_rows() -> dict[str, dict]:
         "d3": row("d3", "hinglish", 0.0, False, 0.0),
         "d4": row("d4", "en", 1.0, True, 0.5),
         "d5": row("d5", "en", 0.0, False, 0.0),
+        "d6": row("d6", "en", 0.0, False, 0.0),
     }
     rows["d5"] |= {
         "expected_behaviour": "abstain",
@@ -96,6 +97,7 @@ def runs(tmp_path: Path) -> dict:
     hybrid["d2"] = row("d2", "en", 1.0, True, 1.0, 120.0)  # gains both
     hybrid["d3"] = row("d3", "hinglish", 1.0, False, 0.5, 120.0)  # gains the top 5 only
     hybrid["d4"] = row("d4", "en", 0.0, True, 0.0, 120.0)  # loses the top 5, keeps context
+    hybrid["d6"] = row("d6", "en", 1.0, False, 0.25, 120.0)  # gains the top 5 only
     rerank = copy.deepcopy(base)
     rerank["d2"] = row("d2", "en", 1.0, False, 1.0, 900.0)  # gains the top 5 only
     rerank["d1"] = row("d1", "en", 1.0, False, 1.0, 900.0)  # gold no longer reaches the LLM
@@ -103,6 +105,7 @@ def runs(tmp_path: Path) -> dict:
         "rerank": {"candidates": 60, "truncated": ["c9", "c2"]}
     }
     rerank["d4"] |= {"rerank": {"candidates": 40, "truncated": ["c2"]}}
+    rerank["d6"] = row("d6", "en", 0.0, False, 0.0, 900.0)
     ids = {
         "base": BASE,
         "dense": "20261128T100000Z_dev_retrieval",
@@ -130,22 +133,31 @@ def test_gains_losses_deltas_and_the_rule(runs: dict) -> None:
     code, (h,) = compare(runs, "hybrid")
     assert code == 0 and h["variant"] == "hybrid" and h["baseline_variant"] == "dense"
     ch = h["changes"]
-    assert ch["headline_records"] == 4  # d5 has no gold by design
+    assert ch["records"] == 5  # d5 has no gold by design
     assert (ch["top5"]["gained"], ch["top5"]["lost"], ch["top5"]["net"]) == (
-        ["d2", "d3"],
+        ["d2", "d3", "d6"],
         ["d4"],
-        1,
+        2,
     )
     assert (ch["context"]["gained"], ch["context"]["lost"], ch["context"]["net"]) == (["d2"], [], 1)
-    assert ch["mrr"] == {"up": 2, "down": 1}
+    assert ch["mrr"] == {"up": 3, "down": 1}
     o = h["overall"]
-    assert o["baseline"]["recall_at_5"] == pytest.approx(0.5)
-    assert o["run"]["recall_at_5"] == pytest.approx(0.75)
-    assert o["delta"]["recall_at_5"] == pytest.approx(0.25)
+    assert o["baseline"]["recall_at_5"] == pytest.approx(0.4)
+    assert o["run"]["recall_at_5"] == pytest.approx(0.8)
+    assert o["delta"]["recall_at_5"] == pytest.approx(0.4)
     assert h["by_language"]["hinglish"]["delta"]["recall_at_5"] == pytest.approx(1.0)
     assert set(h["by_scheme"]) == {"pmay_u"}
-    assert h["rule"] == {"qualifies": True, "top5_net": 1, "top5_lost": 1, "context_net": 1}
-    assert h["identical_to_baseline"] is False and h["records_differing"] == ["d2", "d3", "d4"]
+    assert h["decisive_changes"]["top5"] == {"gained": ["d2", "d6"], "lost": ["d4"], "net": 1}
+    assert h["rule"] == {
+        "decisive_records": 4,  # d3 is Hinglish: reported, not decisive
+        "directional_languages": ["hi-Latn", "hinglish"],
+        "qualifies": True,
+        "top5_net": 1,
+        "top5_lost": 1,
+        "context_net": 1,
+    }
+    assert h["identical_to_baseline"] is False
+    assert h["records_differing"] == ["d2", "d3", "d4", "d6"]
     assert h["rerank"] is None
 
 
@@ -174,21 +186,96 @@ def test_the_recommendation_follows_the_rule_and_its_tie_breaks(
 ) -> None:
     code, comparisons = compare(runs, "dense", "hybrid", "rerank")
     assert code == 0
-    assert cr.recommend(comparisons)["run_id"] == runs["hybrid"]
+    best, reason = cr.recommend(comparisons)
+    assert best["run_id"] == runs["hybrid"] and reason == "best on decisive records"
     printed = capsys.readouterr().out
-    assert f"Recommendation: {runs['hybrid']} (hybrid)" in printed
+    assert f"Recommendation: {runs['hybrid']} (hybrid): best on decisive records" in printed
 
-    def fake(run_id: str, net: int, lost: int, p50: float) -> dict:
-        return {
-            "run_id": run_id,
-            "rule": {"qualifies": True, "top5_net": net, "top5_lost": lost},
-            "latency": {"run": {"p50_ms": p50}},
-        }
+    assert picked(fake("a", 2, 3, 10), fake("b", 2, 1, 900)) == "b"
+    assert picked(fake("a", 2, 1, 50), fake("b", 2, 1, 40)) == "b"
+    assert picked(fake("a", 1, 0, 1), fake("b", 3, 2, 9)) == "b"
+    assert cr.recommend([]) == (None, "none qualifies; dense stays")
 
-    assert cr.recommend([fake("a", 2, 3, 10), fake("b", 2, 1, 900)])["run_id"] == "b"
-    assert cr.recommend([fake("a", 2, 1, 50), fake("b", 2, 1, 40)])["run_id"] == "b"
-    assert cr.recommend([fake("a", 1, 0, 1), fake("b", 3, 2, 9)])["run_id"] == "b"
-    assert cr.recommend([]) is None
+
+def fake(
+    run_id: str,
+    net: int,
+    lost: int,
+    p50: float,
+    variant: str = "hybrid",
+    candidates: int | None = None,
+) -> dict:
+    return {
+        "run_id": run_id,
+        "variant": variant,
+        "rule": {"qualifies": True, "top5_net": net, "top5_lost": lost},
+        "latency": {"run": {"p50_ms": p50}},
+        "rerank": None if candidates is None else {"candidates": candidates},
+    }
+
+
+def picked(*comparisons: dict) -> str:
+    return cr.recommend(list(comparisons))[0]["run_id"]
+
+
+def test_latency_does_not_break_a_tie_between_runs_reranking_as_many_candidates() -> None:
+    dense = fake("d", 4, 0, 83.0, "dense + rerank", 2523)
+    hybrid = fake("h", 4, 0, 75.0, "hybrid + rerank", 2523)
+    for order in ([dense, hybrid], [hybrid, dense]):
+        best, reason = cr.recommend(order)
+        assert best["run_id"] == "d"
+        assert reason == "tie on decisive records; dense + rerank chosen as the simpler variant"
+    # A different amount of reranking, or none: latency still decides.
+    best, reason = cr.recommend([dense, fake("f", 4, 0, 40.0, "hybrid + rerank", 1000)])
+    assert best["run_id"] == "f"
+    assert reason == "tie on decisive records; hybrid + rerank has the lower latency"
+    assert picked(fake("x", 4, 0, 9.0, "dense"), fake("y", 4, 0, 5.0, "hybrid")) == "y"
+    # Simplicity never overrides a better result.
+    assert picked(dense, fake("h", 5, 0, 99.0, "hybrid + rerank", 2523)) == "h"
+    assert picked(fake("d", 4, 1, 1.0, "dense + rerank", 2523), hybrid) == "h"
+
+
+@pytest.mark.parametrize("language", ["hi-Latn", "hinglish"])
+def test_directional_groups_decide_nothing(tmp_path: Path, language: str) -> None:
+    """Their gains cannot qualify a run or rank it higher and their losses cannot
+    disqualify it, but the overall counts still show them."""
+    base = baseline_rows()
+    base["d3"] = row("d3", language, 0.0, False, 0.0)
+    base["d4"] = row("d4", language, 1.0, True, 1.0)
+    only_gain, gains, loses = (copy.deepcopy(base) for _ in range(3))
+    only_gain["d3"] = row("d3", language, 1.0, True, 1.0)
+    for rows in (gains, loses):
+        rows["d2"] = row("d2", "en", 1.0, True, 1.0)
+    gains["d3"] = row("d3", language, 1.0, True, 1.0)
+    loses["d4"] = row("d4", language, 0.0, False, 0.0)
+    write_run(tmp_path, BASE, base)
+    out = []
+    for day, rows in enumerate((only_gain, gains, loses), 21):
+        run_id = f"202611{day}T100000Z_dev_retrieval"
+        write_run(tmp_path, run_id, rows, retrieval_mode="hybrid")
+        assert cr.main([BASE, run_id, "--out", str(tmp_path)]) == 0
+        path = tmp_path / run_id / cr.COMPARISON_JSON
+        out.append(json.loads(path.read_text(encoding="utf-8")))
+    only_gain_c, gains_c, loses_c = out
+    assert only_gain_c["changes"]["top5"]["gained"] == ["d3"]
+    assert only_gain_c["rule"]["top5_net"] == 0 and only_gain_c["rule"]["qualifies"] is False
+    assert loses_c["changes"]["context"]["lost"] == ["d4"] and loses_c["rule"]["qualifies"] is True
+    assert gains_c["changes"]["top5"]["net"] == 2 and loses_c["changes"]["top5"]["net"] == 0
+    assert gains_c["rule"] == loses_c["rule"]  # equal where it counts
+    assert gains_c["rule"]["decisive_records"] == 3
+
+
+def test_hindi_stays_decisive(tmp_path: Path) -> None:
+    base = baseline_rows()
+    base["d2"] = row("d2", "hi", 0.0, False, 0.0)
+    rows = copy.deepcopy(base)
+    rows["d2"] = row("d2", "hi", 1.0, True, 1.0)
+    run_id = "20261128T100000Z_dev_retrieval"
+    write_run(tmp_path, BASE, base)
+    run_dir = write_run(tmp_path, run_id, rows, retrieval_mode="hybrid")
+    assert cr.main([BASE, run_id, "--out", str(tmp_path)]) == 0
+    c = json.loads((run_dir / cr.COMPARISON_JSON).read_text(encoding="utf-8"))
+    assert c["decisive_changes"]["top5"]["gained"] == ["d2"] and c["rule"]["qualifies"] is True
 
 
 def test_nothing_is_written_to_the_baseline_and_rebuilds_are_identical(runs: dict) -> None:
@@ -200,8 +287,11 @@ def test_nothing_is_written_to_the_baseline_and_rebuilds_are_identical(runs: dic
     assert snapshot(runs["root"] / runs["hybrid"]) == first
     assert snapshot(base_dir) == before
     md = first[cr.COMPARISON_MD].decode("utf-8")
-    assert "| all | 4 | 75.0% | +25.0 |" in md
-    assert "- Gold chunk in the top 5: gained 2 (d2, d3); lost 1 (d4); net +1" in md
+    assert "| all | 5 | 80.0% | +40.0 |" in md
+    assert "- Gold chunk in the top 5: gained 3 (d2, d3, d6); lost 1 (d4); net +2" in md
+    assert "Over the 4 decisive records (headline records except hi-Latn and hinglish):" in md
+    assert "- Gold chunk in the top 5: gained d2, d6; lost d4" in md
+    assert "directional only and decide nothing" in md
     assert "**qualifies**" in md
 
 

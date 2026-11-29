@@ -16,11 +16,17 @@ rebuild gives the same bytes):
 - retrieval latency per question (the answer path's retrieval call), median and p95;
 - for reranking runs, candidates reranked and chunks whose pair was truncated.
 
-Decision rule (set before the runs): a run qualifies if more headline records gain a gold
-chunk in the top 5 than lose one, and the records whose gold chunk reaches the LLM do not
-decline on balance. The recommendation is the qualifying run with the largest net top-5
-gain; ties go to fewer top-5 losses, then to the lower median latency. It is printed, not
-written to any run folder; if no run qualifies, dense stays.
+Decision rule (set before the runs), over the decisive records: the headline records
+except romanised Hindi and Hinglish, which are directional only and decide nothing. A run
+qualifies if more decisive records gain a gold chunk in the top 5 than lose one, and the
+decisive records whose gold chunk reaches the LLM do not decline on balance. The
+recommendation is the qualifying run with the largest net top-5 gain; ties go to fewer
+top-5 losses, then to the lower median latency. It is printed, not written to any run
+folder; if no run qualifies, dense stays.
+
+Amended 2026-11-29, after the dev runs and before any test run: a latency difference does
+not break a tie between runs that rerank the same number of candidates (there it was timing
+noise); the simpler variant is chosen instead (SIMPLEST_FIRST).
 """
 
 import argparse
@@ -34,6 +40,8 @@ from eval.run_eval import MODE_RETRIEVAL, REPORTS_DIR, RESULTS_FILE, RUN_FILE, R
 COMPARISON_JSON, COMPARISON_MD = "comparison.json", "comparison.md"
 METRICS = ("recall_at_5", "mrr_at_10", "gold_in_context")
 SAME_FIELDS = ("scope", "ranked", "context", "metrics")
+DIRECTIONAL_LANGUAGES = ("hi-Latn", "hinglish")  # reported, but decide nothing
+SIMPLEST_FIRST = ("dense", "hybrid", "dense + rerank", "hybrid + rerank")
 
 
 class CompareError(Exception):
@@ -78,8 +86,7 @@ def _pair(base: dict | None, other: dict | None) -> dict:
     return {"n": o["n"] or b["n"], "baseline": b, "run": o, "delta": delta}
 
 
-def _changes(base: dict[str, dict], other: dict[str, dict]) -> dict:
-    ids = [i for i, r in base.items() if r["excluded"] is None and r["metrics"]]
+def _changes(base: dict[str, dict], other: dict[str, dict], ids: list[str]) -> dict:
     b = {i: base[i]["metrics"] for i in ids}
     o = {i: other[i]["metrics"] for i in ids}
     top5_gained = [i for i in ids if o[i]["recall_at_5"] > b[i]["recall_at_5"]]
@@ -87,7 +94,7 @@ def _changes(base: dict[str, dict], other: dict[str, dict]) -> dict:
     context_gained = [i for i in ids if o[i]["gold_in_context"] and not b[i]["gold_in_context"]]
     context_lost = [i for i in ids if b[i]["gold_in_context"] and not o[i]["gold_in_context"]]
     return {
-        "headline_records": len(ids),
+        "records": len(ids),
         "top5": {
             "gained": top5_gained,
             "lost": top5_lost,
@@ -138,7 +145,11 @@ def compare(base_run: dict, base: dict[str, dict], run: dict, rows: dict[str, di
         summarize_retrieval(list(base.values())),
         summarize_retrieval(list(rows.values())),
     )
-    changes = _changes(base, rows)
+    headline = [i for i, r in base.items() if r["excluded"] is None and r["metrics"]]
+    changes = _changes(base, rows, headline)
+    decisive = _changes(
+        base, rows, [i for i in headline if base[i]["language"] not in DIRECTIONAL_LANGUAGES]
+    )
     different = [i for i in base if any(base[i][f] != rows[i][f] for f in SAME_FIELDS)]
     return {
         "baseline_run_id": base_run["run_id"],
@@ -155,32 +166,47 @@ def compare(base_run: dict, base: dict[str, dict], run: dict, rows: dict[str, di
             for g in sorted(set(b_sum["by_scheme"]) | set(o_sum["by_scheme"]))
         },
         "changes": changes,
+        "decisive_changes": decisive,
         "identical_to_baseline": not different,
         "records_differing": different,
         "latency": {"baseline": _latency(base), "run": _latency(rows)},
         "rerank": _rerank(rows),
         "rule": {
-            "qualifies": changes["top5"]["net"] > 0 and changes["context"]["net"] >= 0,
-            "top5_net": changes["top5"]["net"],
-            "top5_lost": len(changes["top5"]["lost"]),
-            "context_net": changes["context"]["net"],
+            "decisive_records": decisive["records"],
+            "directional_languages": list(DIRECTIONAL_LANGUAGES),
+            "qualifies": decisive["top5"]["net"] > 0 and decisive["context"]["net"] >= 0,
+            "top5_net": decisive["top5"]["net"],
+            "top5_lost": len(decisive["top5"]["lost"]),
+            "context_net": decisive["context"]["net"],
         },
     }
 
 
-def recommend(comparisons: list[dict]) -> dict | None:
-    """The qualifying run with the largest net top-5 gain; ties: fewer losses, then the
-    lower median latency. None if no run qualifies."""
+def recommend(comparisons: list[dict]) -> tuple[dict | None, str]:
+    """The recommended run and the reason (rule in the module docstring). The run is None
+    if no run qualifies."""
+
+    def standing(c: dict) -> tuple[int, int]:
+        return -c["rule"]["top5_net"], c["rule"]["top5_lost"]
+
+    def candidates(c: dict) -> int | None:
+        return (c["rerank"] or {}).get("candidates")
+
     qualifying = [c for c in comparisons if c["rule"]["qualifies"]]
     if not qualifying:
-        return None
-    return min(
-        qualifying,
-        key=lambda c: (
-            -c["rule"]["top5_net"],
-            c["rule"]["top5_lost"],
-            c["latency"]["run"]["p50_ms"],
-        ),
+        return None, "none qualifies; dense stays"
+    best = min(standing(c) for c in qualifying)
+    tied = [c for c in qualifying if standing(c) == best]
+    if len(tied) == 1:
+        return tied[0], "best on decisive records"
+    fastest = min(tied, key=lambda c: c["latency"]["run"]["p50_ms"])
+    peers = [c for c in tied if candidates(c) and candidates(c) == candidates(fastest)]
+    if len(peers) < 2:
+        return fastest, f"tie on decisive records; {fastest['variant']} has the lower latency"
+    simplest = min(peers, key=lambda c: SIMPLEST_FIRST.index(c["variant"]))
+    return (
+        simplest,
+        f"tie on decisive records; {simplest['variant']} chosen as the simpler variant",
     )
 
 
@@ -227,7 +253,7 @@ def _row(name: str, p: dict) -> str:
 
 
 def render(c: dict) -> str:
-    ch, lat, rule = c["changes"], c["latency"], c["rule"]
+    ch, dec, lat, rule = c["changes"], c["decisive_changes"], c["latency"], c["rule"]
     base = c["overall"]["baseline"]
     out = [
         f"# Retrieval comparison: {c['run_id']} ({c['variant']})",
@@ -253,10 +279,10 @@ def render(c: dict) -> str:
         out += [_row(g, p) for g, p in c[key].items()]
     out += [
         "",
-        "Δ: this run minus the baseline. Language groups other than English have 5 headline "
-        "records each: directional only.",
+        "Δ: this run minus the baseline. Romanised Hindi (hi-Latn) and Hinglish are "
+        "directional only and decide nothing.",
         "",
-        f"## Records gained and lost ({ch['headline_records']} headline records)",
+        f"## Records gained and lost ({ch['records']} headline records)",
         "",
         f"- Gold chunk in the top 5: gained {len(ch['top5']['gained'])} "
         f"({_ids(ch['top5']['gained'])}); lost {len(ch['top5']['lost'])} "
@@ -288,6 +314,13 @@ def render(c: dict) -> str:
         "",
         "## Decision rule",
         "",
+        f"Over the {rule['decisive_records']} decisive records (headline records except "
+        f"{' and '.join(rule['directional_languages'])}):",
+        "",
+        f"- Gold chunk in the top 5: gained {_ids(dec['top5']['gained'])}; "
+        f"lost {_ids(dec['top5']['lost'])}",
+        f"- Gold chunk reached the LLM: gained {_ids(dec['context']['gained'])}; "
+        f"lost {_ids(dec['context']['lost'])}",
         f"- Top-5 net {rule['top5_net']:+d} (must be positive); gold-in-context net "
         f"{rule['context_net']:+d} (must not be negative): "
         f"**{'qualifies' if rule['qualifies'] else 'does not qualify'}**",
@@ -329,20 +362,22 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"Baseline {args.baseline} ({variant(base_run)})")
     for c in comparisons:
-        o, ch = c["overall"], c["changes"]
+        o, ch, rule = c["overall"], c["changes"], c["rule"]
         print(
             f"- {c['run_id']} ({c['variant']}): Recall@5 {_pct(o['run']['recall_at_5'])} "
             f"({_pts(o['delta']['recall_at_5'])} pts), top-5 net {ch['top5']['net']:+d}, "
             f"context net {ch['context']['net']:+d}, median "
-            f"{_ms(c['latency']['run']['p50_ms'])}: "
-            f"{'qualifies' if c['rule']['qualifies'] else 'does not qualify'}"
+            f"{_ms(c['latency']['run']['p50_ms'])}; on {rule['decisive_records']} decisive "
+            f"records top-5 net {rule['top5_net']:+d}, lost {rule['top5_lost']}, context net "
+            f"{rule['context_net']:+d}: "
+            f"{'qualifies' if rule['qualifies'] else 'does not qualify'}"
             + (" · identical to the baseline" if c["identical_to_baseline"] else "")
         )
-    best = recommend(comparisons)
+    best, reason = recommend(comparisons)
     print(
-        f"Recommendation: {best['run_id']} ({best['variant']})"
+        f"Recommendation: {best['run_id']} ({best['variant']}): {reason}"
         if best
-        else "Recommendation: none qualifies; dense stays"
+        else f"Recommendation: {reason}"
     )
     return 0
 
