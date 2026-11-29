@@ -1,0 +1,573 @@
+{
+  "scheme_id": "pmay_g",
+  "coverage": "exclusions_only",
+  "documents": [
+    {
+      "doc_id": "pmay_g_deletion_sop_2025",
+      "version": 1,
+      "content_hash": "d62132ad15f717c5b1f0138f71e9ef48f2e0029fe07d1384e7810ee0d22dad1b"
+    }
+  ],
+  "paths": [
+    {
+      "id": "main",
+      "label": "PMAY-G (exclusions only)",
+      "rule": {
+        "all": [
+          {
+            "any": [
+              {
+                "not": {
+                  "any": [
+                    {
+                      "id": "G1",
+                      "text": "Excluded if the house has a pucca wall and/or a pucca roof.",
+                      "field": "pmay_g.pucca_wall_or_roof",
+                      "op": "==",
+                      "value": "yes",
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(i)",
+                          "markers": [
+                            "2.",
+                            "(i)"
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "In case the house is pucca (pucca wall and/or pucca roof)"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G23",
+                      "blocked": "silent",
+                      "text": "Unknown if the walls or roof are something in between (tiles, asbestos, metal sheets, ...).",
+                      "interpretation": "The SOP does not define \"pucca\".",
+                      "when": {
+                        "field": "pmay_g.pucca_wall_or_roof",
+                        "op": "==",
+                        "value": "in_between"
+                      },
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(i)",
+                          "markers": [
+                            "2.",
+                            "(i)"
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "In case the house is pucca (pucca wall and/or pucca roof)"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G2",
+                      "text": "Excluded if the house has more than 2 rooms, not counting kitchen, bathroom, toilet, store and verandah.",
+                      "field": "pmay_g.rooms_main",
+                      "op": ">",
+                      "value": 2,
+                      "interpretation": "The SOP does not say which rooms count. Read narrowly.",
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(ii)",
+                          "markers": [
+                            "2.",
+                            "(ii)"
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Number of rooms exceed 2"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G3",
+                      "blocked": "silent",
+                      "text": "Unknown if the house has more than 2 rooms only when those are counted.",
+                      "interpretation": "As G2: the SOP does not say which rooms count.",
+                      "when": {
+                        "field": "pmay_g.rooms_all",
+                        "op": ">",
+                        "value": 2
+                      },
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(ii)",
+                          "markers": [
+                            "2.",
+                            "(ii)"
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Number of rooms exceed 2"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G4",
+                      "text": "Excluded if the household owns a motorised three- or four-wheeler.",
+                      "field": "pmay_g.motor_vehicle",
+                      "op": "==",
+                      "value": "owned",
+                      "interpretation": "The SOP names the vehicle only. Read as owned by someone in the household.",
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(a)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "a."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Motorized three/four-wheeler"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G5",
+                      "blocked": "silent",
+                      "text": "Unknown if the household keeps one it does not own (rented, borrowed, employer's).",
+                      "interpretation": "The SOP does not say whether it must be owned.",
+                      "when": {
+                        "field": "pmay_g.motor_vehicle",
+                        "op": "==",
+                        "value": "kept_not_owned"
+                      },
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(a)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "a."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Motorized three/four-wheeler"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G6",
+                      "text": "Excluded if the household owns mechanised three- or four-wheeler farm equipment.",
+                      "field": "pmay_g.farm_vehicle",
+                      "op": "==",
+                      "value": "owned",
+                      "interpretation": "The SOP names the equipment only. Read as owned by someone in the household.",
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(b)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "b."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Mechanized three/ four-wheeler agricultural equipment"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G7",
+                      "blocked": "silent",
+                      "text": "Unknown if the household keeps such equipment it does not own.",
+                      "interpretation": "The SOP does not say whether it must be owned.",
+                      "when": {
+                        "field": "pmay_g.farm_vehicle",
+                        "op": "==",
+                        "value": "kept_not_owned"
+                      },
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(b)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "b."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Mechanized three/ four-wheeler agricultural equipment"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G8",
+                      "text": "Excluded if a household member has a Kisan Credit Card with a limit of Rs 50,000 or more.",
+                      "field": "pmay_g.kcc_limit_inr",
+                      "op": ">=",
+                      "value": 50000,
+                      "interpretation": "The SOP does not say whose card. Read as any one card in the household; limits of several cards are not added up.",
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(c)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "c."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Kisan Credit Card with credit limit of ₹50,000 or above"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G9",
+                      "text": "Excluded if a household member is a regular Central or State Government employee (no exception for Group D).",
+                      "field": "pmay_g.government_employee",
+                      "op": "==",
+                      "value": "regular",
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(d)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "d."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Household with any member as a Government employee"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G10",
+                      "blocked": "ambiguous",
+                      "text": "Unknown if a member works for the government on contract, or for a public company, local or autonomous body.",
+                      "interpretation": "The SOP does not define \"Government employee\".",
+                      "when": {
+                        "field": "pmay_g.government_employee",
+                        "op": "==",
+                        "value": "contract_or_other_body"
+                      },
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(d)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "d."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Household with any member as a Government employee"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G11",
+                      "text": "Excluded if the household has a non-agricultural enterprise registered with the government.",
+                      "field": "pmay_g.registered_enterprise",
+                      "op": "==",
+                      "value": true,
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(e)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "e."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Households with non-agricultural enterprises registered with the Government"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G12",
+                      "text": "Excluded if any family member earns more than Rs 15,000 per month.",
+                      "field": "pmay_g.highest_member_monthly_income_inr",
+                      "op": ">",
+                      "value": 15000,
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(f)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "f."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Any member of the family earning more than ₹15,000 per month"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G13",
+                      "text": "Excluded if the head of the household pays income tax.",
+                      "field": "pmay_g.income_tax",
+                      "op": "==",
+                      "value": "head",
+                      "interpretation": "The SOP does not say who pays. Read narrowly: the head of the household. (Items d and f say \"any member\"; this one does not.)",
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(g)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "g."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Paying income tax"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G14",
+                      "blocked": "silent",
+                      "text": "Unknown if only another member pays income tax.",
+                      "interpretation": "As G13: the SOP does not say who pays.",
+                      "when": {
+                        "field": "pmay_g.income_tax",
+                        "op": "==",
+                        "value": "only_other_member"
+                      },
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(g)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "g."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Paying income tax"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G15",
+                      "text": "Excluded if the head of the household pays professional tax.",
+                      "field": "pmay_g.professional_tax",
+                      "op": "==",
+                      "value": "head",
+                      "interpretation": "The SOP does not say who pays. Read narrowly: the head of the household. (Items d and f say \"any member\"; this one does not.)",
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(h)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "h."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Paying professional tax"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G16",
+                      "blocked": "silent",
+                      "text": "Unknown if only another member pays professional tax.",
+                      "interpretation": "As G15: the SOP does not say who pays.",
+                      "when": {
+                        "field": "pmay_g.professional_tax",
+                        "op": "==",
+                        "value": "only_other_member"
+                      },
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(h)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "h."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Paying professional tax"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G17",
+                      "text": "Excluded if one member alone owns 2.5 acres or more of irrigated land.",
+                      "field": "pmay_g.irrigated_acres_one_member",
+                      "op": ">=",
+                      "value": 2.5,
+                      "interpretation": "The SOP does not say whether members' land is added up. Read narrowly: one member's own land.",
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(i)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "i."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Own 2.5 acres or more of irrigated land"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G18",
+                      "blocked": "silent",
+                      "text": "Unknown if the household reaches 2.5 irrigated acres only when members' land is added up.",
+                      "interpretation": "As G17.",
+                      "when": {
+                        "field": "pmay_g.irrigated_acres_total",
+                        "op": ">=",
+                        "value": 2.5
+                      },
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(i)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "i."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Own 2.5 acres or more of irrigated land"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G19",
+                      "text": "Excluded if one member alone owns 5 acres or more of unirrigated land.",
+                      "field": "pmay_g.unirrigated_acres_one_member",
+                      "op": ">=",
+                      "value": 5,
+                      "interpretation": "As G17. \"5 acres of more\" is read as \"or more\".",
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(j)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "j."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Own 5 acres of more of unirrigated land"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "G20",
+                      "blocked": "silent",
+                      "text": "Unknown if the household reaches 5 unirrigated acres only when members' land is added up.",
+                      "interpretation": "As G17. \"5 acres of more\" is read as \"or more\".",
+                      "when": {
+                        "field": "pmay_g.unirrigated_acres_total",
+                        "op": ">=",
+                        "value": 5
+                      },
+                      "sources": [
+                        {
+                          "doc_id": "pmay_g_deletion_sop_2025",
+                          "page": 1,
+                          "clause": "para 2(iii)(j)",
+                          "markers": [
+                            "2.",
+                            "(iii)",
+                            "j."
+                          ],
+                          "chunk_id": "4a97890b053def60",
+                          "quote": "Own 5 acres of more of unirrigated land"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "G21",
+                "blocked": "silent",
+                "text": "Unknown, whatever the exclusions say, if the household lives in Delhi, Chandigarh or Puducherry.",
+                "interpretation": "The SOP is addressed to all States and UTs except these three.",
+                "when": {
+                  "field": "state",
+                  "op": "in",
+                  "value": [
+                    "Chandigarh",
+                    "Delhi",
+                    "Puducherry"
+                  ]
+                },
+                "sources": [
+                  {
+                    "doc_id": "pmay_g_deletion_sop_2025",
+                    "page": 1,
+                    "clause": "address line",
+                    "markers": [],
+                    "chunk_id": "1735550716f84257",
+                    "quote": "(except Delhi, Chandigarh and Puducherry)"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "G22",
+            "blocked": "silent",
+            "text": "Never \"eligible\": the rules on who is included are not in an indexed document.",
+            "interpretation": "The SOP gives exclusions only. It refers to the Framework for Implementation, which is not indexed.",
+            "sources": [
+              {
+                "doc_id": "pmay_g_deletion_sop_2025",
+                "page": 1,
+                "clause": "para 2",
+                "markers": [
+                  "2."
+                ],
+                "chunk_id": "4a97890b053def60",
+                "quote": "the States/UTs have identified ineligible households as per the provisions given in the existing Framework For Implementation (FFI) of the PMAY-G"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "caveats": [
+    {
+      "id": "GC1",
+      "text": "The SOP is for households in the Awaas+ 2024 survey. Officers decide on deletion after verification.",
+      "sources": [
+        {
+          "doc_id": "pmay_g_deletion_sop_2025",
+          "page": 1,
+          "clause": "para 2",
+          "markers": [
+            "2."
+          ],
+          "chunk_id": "4a97890b053def60",
+          "quote": "the following cases would be flagged for deletion by the Competent Authority in the State"
+        }
+      ]
+    }
+  ]
+}

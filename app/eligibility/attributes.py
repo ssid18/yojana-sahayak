@@ -236,6 +236,7 @@ _ATTRIBUTES = [
         "Is your family Non-resident Indian under the Income Tax Act, 1961?",
         (
             ("no", "No"),
+            ("some_members", "Only some members are"),
             ("existing_beneficiary", "Yes, and already a PM-KISAN beneficiary"),
             ("new_applicant", "Yes, and applying for the first time"),
         ),
@@ -386,9 +387,15 @@ _ATTRIBUTES = [
     # --- PMAY-G ---
     Attribute(
         "pmay_g.pucca_wall_or_roof",
-        "bool",
+        "enum",
         _G,
-        "Does the house you live in have a pucca wall or a pucca roof?",
+        "Does the house you live in have a pucca wall or a pucca roof? If several options fit, "
+        "choose the last one that does.",
+        (
+            ("no", "No"),
+            ("in_between", "Something in between (such as tiles, asbestos or metal sheets)"),
+            ("yes", "Yes"),
+        ),
     ),
     Attribute(
         "pmay_g.rooms_all",

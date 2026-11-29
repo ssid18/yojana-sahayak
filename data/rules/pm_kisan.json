@@ -1,0 +1,574 @@
+{
+  "scheme_id": "pm_kisan",
+  "coverage": "full",
+  "documents": [
+    {
+      "doc_id": "pm_kisan_operational_guidelines",
+      "version": 1,
+      "content_hash": "ae82cac83f61a5fa5049387a7c13e00c6d55cef0e9163deb5497dc86c86d697f"
+    }
+  ],
+  "paths": [
+    {
+      "id": "main",
+      "label": "PM-KISAN",
+      "rule": {
+        "all": [
+          {
+            "any": [
+              {
+                "all": [
+                  {
+                    "id": "K1",
+                    "text": "Needed: the family (husband, wife and minor children) owns cultivable land.",
+                    "field": "pm_kisan.owns_cultivable_land",
+                    "op": "==",
+                    "value": true,
+                    "sources": [
+                      {
+                        "doc_id": "pm_kisan_operational_guidelines",
+                        "page": 2,
+                        "clause": "3",
+                        "markers": [
+                          "3."
+                        ],
+                        "chunk_id": "0ecc8711759f2c9f",
+                        "quote": "a family comprising of husband, wife and minor children who owns cultivable land as per land records"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "K2",
+                    "text": "Needed: the family's name is entered in the land records.",
+                    "field": "pm_kisan.name_in_land_records",
+                    "op": "==",
+                    "value": true,
+                    "sources": [
+                      {
+                        "doc_id": "pm_kisan_operational_guidelines",
+                        "page": 3,
+                        "clause": "5.1",
+                        "markers": [
+                          "5.1"
+                        ],
+                        "chunk_id": "65a4786d7fd8bc89",
+                        "quote": "The benefit shall be paid to only those farmers' families whose names are entered into the land records."
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "K3",
+                "blocked": "state_decides",
+                "text": "Unknown if K1 or K2 is not met and the land is in a North-East State or Jharkhand.",
+                "interpretation": "Cl. 5.1 makes an exception for these States and cl. 5.5-5.6 give them other procedures. The guideline does not list the North-East States; the usual eight are used (Sikkim included).",
+                "when": {
+                  "field": "pm_kisan.land_state",
+                  "op": "in",
+                  "value": [
+                    "Arunachal Pradesh",
+                    "Assam",
+                    "Manipur",
+                    "Meghalaya",
+                    "Mizoram",
+                    "Nagaland",
+                    "Sikkim",
+                    "Tripura",
+                    "Jharkhand"
+                  ]
+                },
+                "sources": [
+                  {
+                    "doc_id": "pm_kisan_operational_guidelines",
+                    "page": 3,
+                    "clause": "5.1",
+                    "markers": [
+                      "5.1"
+                    ],
+                    "chunk_id": "65a4786d7fd8bc89",
+                    "quote": "Exception has, however, been made for North-East States and Jharkhand in this regard."
+                  },
+                  {
+                    "doc_id": "pm_kisan_operational_guidelines",
+                    "page": 5,
+                    "clause": "5.5",
+                    "markers": [
+                      "5.5"
+                    ],
+                    "chunk_id": "db2bf1062c32d52a",
+                    "quote": "In some of the North Eastern States, the land ownership rights are community based"
+                  },
+                  {
+                    "doc_id": "pm_kisan_operational_guidelines",
+                    "page": 6,
+                    "clause": "5.6",
+                    "markers": [
+                      "5.6"
+                    ],
+                    "chunk_id": "37487c0ccbc3970a",
+                    "quote": "For identification of bona fide beneficiary under PM-Kisan Scheme in Jharkhand"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "any": [
+              {
+                "id": "K4",
+                "text": "Accepted: the land was in the family's name in the land records by 01.02.2019.",
+                "field": "pm_kisan.land_acquired",
+                "op": "==",
+                "value": "recorded_by_2019_02_01",
+                "sources": [
+                  {
+                    "doc_id": "pm_kisan_operational_guidelines",
+                    "page": 3,
+                    "clause": "5.2",
+                    "markers": [
+                      "5.2"
+                    ],
+                    "chunk_id": "65a4786d7fd8bc89",
+                    "quote": "The cut-off date for determination of eligibility of beneficiaries under the scheme shall be 01.02.2019"
+                  }
+                ]
+              },
+              {
+                "id": "K5",
+                "text": "Accepted: the land was inherited on the owner's death, even if recorded after 01.02.2019.",
+                "field": "pm_kisan.land_acquired",
+                "op": "==",
+                "value": "inherited_recorded_later",
+                "sources": [
+                  {
+                    "doc_id": "pm_kisan_operational_guidelines",
+                    "page": 3,
+                    "clause": "5.2",
+                    "markers": [
+                      "5.2"
+                    ],
+                    "chunk_id": "65a4786d7fd8bc89",
+                    "quote": "this date is not applicable when transfer of ownership of cultivable land takes place on account of succession due to death"
+                  },
+                  {
+                    "doc_id": "pm_kisan_operational_guidelines",
+                    "page": 4,
+                    "clause": "5.3.3(i)",
+                    "markers": [
+                      "5.3.3",
+                      "i)"
+                    ],
+                    "chunk_id": "0bceff57008dc467",
+                    "quote": "Transfer of ownership due to inheritance resulting out of death of the land owner."
+                  }
+                ]
+              },
+              {
+                "id": "K6",
+                "blocked": "period_ended",
+                "text": "Unknown if the land came to the family after 01.02.2019 in any other way (sale, gift, partition, ...).",
+                "interpretation": "Cl. 5.2 and 5.3.3(ii) exclude this, but only \"for next 5 years\". That period has ended, and no indexed source says what applies now.",
+                "when": {
+                  "field": "pm_kisan.land_acquired",
+                  "op": "==",
+                  "value": "other_recorded_later"
+                },
+                "sources": [
+                  {
+                    "doc_id": "pm_kisan_operational_guidelines",
+                    "page": 3,
+                    "clause": "5.2",
+                    "markers": [
+                      "5.2"
+                    ],
+                    "chunk_id": "65a4786d7fd8bc89",
+                    "quote": "no changes thereafter shall be considered for eligibility of benefit under the scheme for next 5 years"
+                  },
+                  {
+                    "doc_id": "pm_kisan_operational_guidelines",
+                    "page": 4,
+                    "clause": "5.3.3(ii)",
+                    "markers": [
+                      "5.3.3",
+                      "ii)"
+                    ],
+                    "chunk_id": "0bceff57008dc467",
+                    "quote": "the transferee will not be eligible under the Scheme as he / she was not the land owner as on 01.02.2019"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "not": {
+              "any": [
+                {
+                  "id": "K7",
+                  "text": "Not eligible if the land is held by an institution.",
+                  "field": "pm_kisan.institutional_land",
+                  "op": "==",
+                  "value": true,
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 2,
+                      "clause": "4.1(a)",
+                      "markers": [
+                        "4.1",
+                        "(a)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "All Institutional Land holders"
+                    }
+                  ]
+                },
+                {
+                  "id": "K8",
+                  "text": "Not eligible if a family member holds or held a constitutional post.",
+                  "field": "pm_kisan.constitutional_post",
+                  "op": "==",
+                  "value": true,
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 2,
+                      "clause": "4.1(b)(i)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "i)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "Former and present holders of constitutional posts"
+                    }
+                  ]
+                },
+                {
+                  "id": "K9",
+                  "text": "Not eligible if a family member is or was a Minister or State Minister, MP, MLA, MLC, Mayor of a Municipal Corporation, or Chairperson of a District Panchayat.",
+                  "field": "pm_kisan.political_office",
+                  "op": "==",
+                  "value": true,
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 2,
+                      "clause": "4.1(b)(ii)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "ii)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "Former and present Ministers / State Ministers and former / present"
+                    }
+                  ]
+                },
+                {
+                  "id": "K10",
+                  "text": "Not eligible if a family member is a serving government officer or employee (Ministry, department, PSE, attached office, autonomous institution, regular local body staff), other than Multi Tasking Staff / Class IV / Group D.",
+                  "field": "pm_kisan.serving_govt_employee",
+                  "op": "==",
+                  "value": "other",
+                  "interpretation": "The exception is printed after \"regular employees of the Local Bodies\". It is read as covering every office in (iii).",
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 2,
+                      "clause": "4.1(b)(iii)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "iii)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "All serving or retired officers and employees of Central / State Government Ministries"
+                    },
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 3,
+                      "clause": "4.1(b)(iii)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "iii)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "employees of the Local Bodies (Excluding Multi Tasking Staff / Class IV / Group D employees)"
+                    }
+                  ]
+                },
+                {
+                  "id": "K11",
+                  "blocked": "silent",
+                  "text": "Unknown if a family member works in such an office only on contract or temporarily.",
+                  "interpretation": "(iii) says \"officers and employees\", and \"regular employees\" only for local bodies. It does not say whether contract or temporary staff count.",
+                  "when": {
+                    "field": "pm_kisan.serving_govt_employee",
+                    "op": "==",
+                    "value": "contract_or_temporary"
+                  },
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 2,
+                      "clause": "4.1(b)(iii)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "iii)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "All serving or retired officers and employees of Central / State Government Ministries"
+                    },
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 3,
+                      "clause": "4.1(b)(iii)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "iii)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "employees of the Local Bodies (Excluding Multi Tasking Staff / Class IV / Group D employees)"
+                    }
+                  ]
+                },
+                {
+                  "id": "K12",
+                  "text": "Not eligible if a family member has a monthly retirement pension of Rs 10,000 or more, unless retired as Multi Tasking Staff / Class IV / Group D.",
+                  "field": "pm_kisan.highest_monthly_pension_inr",
+                  "op": ">=",
+                  "value": 10000,
+                  "interpretation": "\"All\" pensioners is read literally: private as well as government pensions. Each person's pension counts on its own; pensions are not added up.",
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 3,
+                      "clause": "4.1(b)(iv)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "iv)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "All superannuated / retired pensioners whose monthly pension is Rs.10,000/- or more"
+                    }
+                  ]
+                },
+                {
+                  "id": "K13",
+                  "blocked": "conflict",
+                  "text": "Unknown if a family member is retired from such an office (not Multi Tasking Staff / Class IV / Group D) with a monthly pension under Rs 10,000.",
+                  "interpretation": "(iii) excludes all retired employees; (iv) excludes pensioners only from Rs 10,000. At Rs 10,000 or more both agree, and K12 decides.",
+                  "when": {
+                    "field": "pm_kisan.retired_govt_employee",
+                    "op": "==",
+                    "value": "other"
+                  },
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 2,
+                      "clause": "4.1(b)(iii)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "iii)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "All serving or retired officers and employees of Central / State Government Ministries"
+                    },
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 3,
+                      "clause": "4.1(b)(iv)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "iv)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "All superannuated / retired pensioners whose monthly pension is Rs.10,000/- or more"
+                    }
+                  ]
+                },
+                {
+                  "id": "K14",
+                  "text": "Not eligible if a family member paid income tax in the last assessment year.",
+                  "field": "pm_kisan.income_tax_last_ay",
+                  "op": "==",
+                  "value": true,
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 3,
+                      "clause": "4.1(b)(v)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "v)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "All Persons who paid Income Tax in last assessment year."
+                    }
+                  ]
+                },
+                {
+                  "id": "K15",
+                  "text": "Not eligible if a family member is a doctor, engineer, lawyer, chartered accountant or architect, registered with a professional body and practising.",
+                  "field": "pm_kisan.practising_professional",
+                  "op": "==",
+                  "value": "listed",
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 3,
+                      "clause": "4.1(b)(vi)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "vi)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "Professionals like Doctors, Engineers, Lawyers, Chartered Accountants, and Architects registered with Professional bodies and carrying out profession by undertaking practices."
+                    }
+                  ]
+                },
+                {
+                  "id": "K16",
+                  "blocked": "ambiguous",
+                  "text": "Unknown if a family member is registered and practising in a profession that (vi) does not name.",
+                  "interpretation": "\"Professionals like ...\" gives examples and does not say which other professions count.",
+                  "when": {
+                    "field": "pm_kisan.practising_professional",
+                    "op": "==",
+                    "value": "other_profession"
+                  },
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 3,
+                      "clause": "4.1(b)(vi)",
+                      "markers": [
+                        "4.1",
+                        "(b)",
+                        "vi)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "Professionals like Doctors, Engineers, Lawyers, Chartered Accountants, and Architects registered with Professional bodies and carrying out profession by undertaking practices."
+                    }
+                  ]
+                },
+                {
+                  "id": "K17",
+                  "text": "Not eligible if the family is Non-resident Indian and applying for the first time.",
+                  "field": "pm_kisan.nri",
+                  "op": "==",
+                  "value": "new_applicant",
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 3,
+                      "clause": "4.1(c)",
+                      "markers": [
+                        "4.1",
+                        "(c)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "In case of new beneficiaries being uploaded on the PM-KISAN Portal, all land holding farmers' families who are Non-resident Indians (NRIs)"
+                    }
+                  ]
+                },
+                {
+                  "id": "K18",
+                  "blocked": "silent",
+                  "text": "Unknown if the family is Non-resident Indian and already a beneficiary.",
+                  "interpretation": "4.1(c) excludes NRI families only \"in case of new beneficiaries being uploaded\". It says nothing about existing ones.",
+                  "when": {
+                    "field": "pm_kisan.nri",
+                    "op": "==",
+                    "value": "existing_beneficiary"
+                  },
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 3,
+                      "clause": "4.1(c)",
+                      "markers": [
+                        "4.1",
+                        "(c)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "In case of new beneficiaries being uploaded on the PM-KISAN Portal, all land holding farmers' families who are Non-resident Indians (NRIs)"
+                    }
+                  ]
+                },
+                {
+                  "id": "K19",
+                  "blocked": "ambiguous",
+                  "text": "Unknown if only some members of the family are Non-resident Indian.",
+                  "interpretation": "4.1(c) speaks of \"families who are Non-resident Indians\". It does not say whether one such member is enough.",
+                  "when": {
+                    "field": "pm_kisan.nri",
+                    "op": "==",
+                    "value": "some_members"
+                  },
+                  "sources": [
+                    {
+                      "doc_id": "pm_kisan_operational_guidelines",
+                      "page": 3,
+                      "clause": "4.1(c)",
+                      "markers": [
+                        "4.1",
+                        "(c)"
+                      ],
+                      "chunk_id": "55975b37fea8770c",
+                      "quote": "In case of new beneficiaries being uploaded on the PM-KISAN Portal, all land holding farmers' families who are Non-resident Indians (NRIs)"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "caveats": [
+    {
+      "id": "KC1",
+      "text": "Payments are made only on the basis of Aadhaar-seeded records.",
+      "sources": [
+        {
+          "doc_id": "pm_kisan_operational_guidelines",
+          "page": 10,
+          "clause": "10.2",
+          "markers": [
+            "10.2"
+          ],
+          "chunk_id": "9a5bb6f8dda225b6",
+          "quote": "payment of all installments pertaining to the trimester December, 2019 - March, 2020 onwards shall be done only on the basis of Aadhaar seeded data base"
+        }
+      ]
+    },
+    {
+      "id": "KC2",
+      "text": "The exclusions rest on a self-declaration; a wrong one leads to recovery of the money and other action under the law.",
+      "sources": [
+        {
+          "doc_id": "pm_kisan_operational_guidelines",
+          "page": 3,
+          "clause": "4.2",
+          "markers": [
+            "4.2"
+          ],
+          "chunk_id": "d909289989d6d8ce",
+          "quote": "In case of incorrect self declaration, beneficiary shall be liable for recovery of transferred financial benefit"
+        }
+      ]
+    }
+  ]
+}

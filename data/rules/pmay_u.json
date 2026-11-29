@@ -1,0 +1,974 @@
+{
+  "scheme_id": "pmay_u",
+  "coverage": "full",
+  "documents": [
+    {
+      "doc_id": "pmay_u_operational_guidelines",
+      "version": 1,
+      "content_hash": "74c4f6724f6645f08463e9b09009edd3ddd720739bf2a13af0f4bf22fea4b0f3"
+    }
+  ],
+  "not_covered": [
+    "Affordable Rental Housing (ARH), cl. 5.3: no full tenant test in the guideline"
+  ],
+  "common": {
+    "all": [
+      {
+        "id": "U1",
+        "text": "Not eligible if annual household income is above Rs 9 lakh.",
+        "field": "pmay_u.annual_household_income_inr",
+        "op": "<=",
+        "value": 900000,
+        "interpretation": "States may redefine only the EWS limit (cl. 3.3). That is not read as raising the Rs 9 lakh ceiling.",
+        "sources": [
+          {
+            "doc_id": "pmay_u_operational_guidelines",
+            "page": 17,
+            "printed_page": 3,
+            "clause": "3.1",
+            "markers": [
+              "3.1"
+            ],
+            "chunk_id": "0eddcf43440ab073",
+            "quote": "Families belonging to EWS/LIG/MIG category"
+          },
+          {
+            "doc_id": "pmay_u_operational_guidelines",
+            "page": 17,
+            "printed_page": 3,
+            "clause": "3.3",
+            "markers": [
+              "3.3"
+            ],
+            "chunk_id": "0eddcf43440ab073",
+            "quote": "MIG is defined as households with an annual income from ₹6 lakh up to ₹9 lakh."
+          }
+        ]
+      },
+      {
+        "id": "U2",
+        "text": "Not eligible if the family does not live in a statutory town or a notified planning or development area.",
+        "field": "pmay_u.lives_in_covered_urban_area",
+        "op": "==",
+        "value": true,
+        "sources": [
+          {
+            "doc_id": "pmay_u_operational_guidelines",
+            "page": 16,
+            "printed_page": 2,
+            "clause": "2.1",
+            "markers": [
+              "2.1"
+            ],
+            "chunk_id": "6addc6c9424c22cb",
+            "quote": "All Statutory Towns as per Census 2011 and towns notified subsequently and areas falling within the boundary of Notified Planning Areas"
+          },
+          {
+            "doc_id": "pmay_u_operational_guidelines",
+            "page": 17,
+            "printed_page": 3,
+            "clause": "3.1",
+            "markers": [
+              "3.1"
+            ],
+            "chunk_id": "0eddcf43440ab073",
+            "quote": "living in urban areas"
+          }
+        ]
+      },
+      {
+        "not": {
+          "any": [
+            {
+              "id": "U3",
+              "text": "Not eligible if a family member (husband, wife, unmarried children) owns a pucca house anywhere in India.",
+              "field": "pmay_u.house_owned",
+              "op": "==",
+              "value": "pucca",
+              "sources": [
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 15,
+                  "printed_page": 1,
+                  "clause": "1.3",
+                  "markers": [
+                    "1.3"
+                  ],
+                  "chunk_id": "7c40cfd5e14bd4d1",
+                  "quote": "should not own a pucca house [(an all-weather dwelling unit)] either in his/her name or in the name of any member of his/her family in any part of India"
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 17,
+                  "printed_page": 3,
+                  "clause": "3.1",
+                  "markers": [
+                    "3.1"
+                  ],
+                  "chunk_id": "0eddcf43440ab073",
+                  "quote": "having no pucca house anywhere in the country"
+                }
+              ]
+            },
+            {
+              "id": "U4",
+              "blocked": "ambiguous",
+              "text": "Unknown if the best house the family owns is semi-pucca (asbestos, GI sheet or tiled roof).",
+              "interpretation": "The bar is on a \"pucca house\". The survey form lists semi-pucca as a separate type, and no clause says whether it counts as pucca.",
+              "when": {
+                "field": "pmay_u.house_owned",
+                "op": "==",
+                "value": "semi_pucca"
+              },
+              "sources": [
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 17,
+                  "printed_page": 3,
+                  "clause": "3.1",
+                  "markers": [
+                    "3.1"
+                  ],
+                  "chunk_id": "0eddcf43440ab073",
+                  "quote": "having no pucca house anywhere in the country"
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 73,
+                  "printed_page": 59,
+                  "clause": "Annexure-3 item 26",
+                  "markers": [],
+                  "chunk_id": "dd0366e614194e35",
+                  "quote": "Semi-Pucca (Asbestos/ G.I. sheet, Tiled)02"
+                }
+              ]
+            },
+            {
+              "id": "U5",
+              "text": "Not eligible if a house was allotted to any family member under a government housing scheme in the last 20 years.",
+              "field": "pmay_u.housing_benefit_20y",
+              "op": "==",
+              "value": "house_allotted",
+              "interpretation": "Cl. 3.2 says \"the beneficiary\", and a beneficiary is the whole family (cl. 1.3). Cl. 3.2 and the undertaking agree for an allotted house.",
+              "sources": [
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 17,
+                  "printed_page": 3,
+                  "clause": "3.2",
+                  "markers": [
+                    "3.2"
+                  ],
+                  "chunk_id": "0eddcf43440ab073",
+                  "quote": "The beneficiary who has been allotted house under any of the housing scheme of Central Government, State/UT Government and Local Self Government in last 20 years"
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 69,
+                  "printed_page": 55,
+                  "clause": "Annexure-2A item 4",
+                  "markers": [
+                    "4."
+                  ],
+                  "chunk_id": "86b9ed64462a5a24",
+                  "quote": "That I or my family member have not availed benefits under any other housing Scheme of the Government of India or State Government in last 20 years."
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 70,
+                  "printed_page": 56,
+                  "clause": "Annexure-2B item 3",
+                  "markers": [
+                    "3."
+                  ],
+                  "chunk_id": "52706202a9a64e9b",
+                  "quote": "That I or my family member have not availed benefits under any other housing Scheme of the Government of India or State Government in last 20 years."
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 71,
+                  "printed_page": 57,
+                  "clause": "Annexure-2C item 3",
+                  "markers": [
+                    "3."
+                  ],
+                  "chunk_id": "1e718c11646b889b",
+                  "quote": "That I or my family member have not availed benefits under any other housing Scheme of the Government of India or State Government in last 20 years."
+                }
+              ]
+            },
+            {
+              "id": "U6",
+              "blocked": "conflict",
+              "text": "Unknown if any family member received another housing benefit (money to build or buy, loan subsidy, ...) in the last 20 years.",
+              "interpretation": "The undertaking covers any housing benefit; cl. 3.2 covers only an allotted house.",
+              "when": {
+                "field": "pmay_u.housing_benefit_20y",
+                "op": "==",
+                "value": "other_benefit"
+              },
+              "sources": [
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 17,
+                  "printed_page": 3,
+                  "clause": "3.2",
+                  "markers": [
+                    "3.2"
+                  ],
+                  "chunk_id": "0eddcf43440ab073",
+                  "quote": "The beneficiary who has been allotted house under any of the housing scheme of Central Government, State/UT Government and Local Self Government in last 20 years"
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 69,
+                  "printed_page": 55,
+                  "clause": "Annexure-2A item 4",
+                  "markers": [
+                    "4."
+                  ],
+                  "chunk_id": "86b9ed64462a5a24",
+                  "quote": "That I or my family member have not availed benefits under any other housing Scheme of the Government of India or State Government in last 20 years."
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 70,
+                  "printed_page": 56,
+                  "clause": "Annexure-2B item 3",
+                  "markers": [
+                    "3."
+                  ],
+                  "chunk_id": "52706202a9a64e9b",
+                  "quote": "That I or my family member have not availed benefits under any other housing Scheme of the Government of India or State Government in last 20 years."
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 71,
+                  "printed_page": 57,
+                  "clause": "Annexure-2C item 3",
+                  "markers": [
+                    "3."
+                  ],
+                  "chunk_id": "1e718c11646b889b",
+                  "quote": "That I or my family member have not availed benefits under any other housing Scheme of the Government of India or State Government in last 20 years."
+                }
+              ]
+            },
+            {
+              "id": "U7",
+              "text": "Not eligible if the family's house under the earlier PMAY-U was curtailed after 31.12.2023.",
+              "field": "pmay_u.earlier_house_curtailed",
+              "op": "==",
+              "value": true,
+              "sources": [
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 17,
+                  "printed_page": 3,
+                  "clause": "3.6",
+                  "markers": [
+                    "3.6"
+                  ],
+                  "chunk_id": "ed397ddb6b342bd9",
+                  "quote": "The houses sanctioned under PMAY-U which got curtailed by Central Sanctioning and Monitoring Committee (CSMC) after 31.12.2023"
+                }
+              ]
+            },
+            {
+              "id": "U8",
+              "text": "Not eligible if the applicant has received a benefit under another part (vertical) of PMAY-U 2.0.",
+              "field": "pmay_u.other_vertical",
+              "op": "==",
+              "value": "received",
+              "interpretation": "Cl. 3.2 says \"any of the verticals\"; the undertaking requires no benefit under any other. Read as one vertical only.",
+              "sources": [
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 17,
+                  "printed_page": 3,
+                  "clause": "3.2",
+                  "markers": [
+                    "3.2"
+                  ],
+                  "chunk_id": "0eddcf43440ab073",
+                  "quote": "A beneficiary will be eligible for availing benefit under any of the verticals of PMAY-U 2.0 scheme."
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 69,
+                  "printed_page": 55,
+                  "clause": "Annexure-2A item 8",
+                  "markers": [
+                    "8."
+                  ],
+                  "chunk_id": "86b9ed64462a5a24",
+                  "quote": "That I have not applied/availed benefit under any other vertical of PMAY-U 2.0"
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 70,
+                  "printed_page": 56,
+                  "clause": "Annexure-2B item 8",
+                  "markers": [
+                    "8."
+                  ],
+                  "chunk_id": "52706202a9a64e9b",
+                  "quote": "That I have not applied/availed benefit under any other vertical of PMAY-U 2.0"
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 71,
+                  "printed_page": 57,
+                  "clause": "Annexure-2C item 8",
+                  "markers": [
+                    "8."
+                  ],
+                  "chunk_id": "1e718c11646b889b",
+                  "quote": "That I have not applied/availed benefit under any other vertical of PMAY-U 2.0"
+                }
+              ]
+            },
+            {
+              "id": "U9",
+              "blocked": "ambiguous",
+              "text": "Unknown if the applicant has applied under another vertical but received nothing.",
+              "interpretation": "The undertaking says \"applied/availed\", but cl. 3.2 does not mention applications, and nothing says whether one can be withdrawn.",
+              "when": {
+                "field": "pmay_u.other_vertical",
+                "op": "==",
+                "value": "applied"
+              },
+              "sources": [
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 17,
+                  "printed_page": 3,
+                  "clause": "3.2",
+                  "markers": [
+                    "3.2"
+                  ],
+                  "chunk_id": "0eddcf43440ab073",
+                  "quote": "A beneficiary will be eligible for availing benefit under any of the verticals of PMAY-U 2.0 scheme."
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 69,
+                  "printed_page": 55,
+                  "clause": "Annexure-2A item 8",
+                  "markers": [
+                    "8."
+                  ],
+                  "chunk_id": "86b9ed64462a5a24",
+                  "quote": "That I have not applied/availed benefit under any other vertical of PMAY-U 2.0"
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 70,
+                  "printed_page": 56,
+                  "clause": "Annexure-2B item 8",
+                  "markers": [
+                    "8."
+                  ],
+                  "chunk_id": "52706202a9a64e9b",
+                  "quote": "That I have not applied/availed benefit under any other vertical of PMAY-U 2.0"
+                },
+                {
+                  "doc_id": "pmay_u_operational_guidelines",
+                  "page": 71,
+                  "printed_page": 57,
+                  "clause": "Annexure-2C item 8",
+                  "markers": [
+                    "8."
+                  ],
+                  "chunk_id": "1e718c11646b889b",
+                  "quote": "That I have not applied/availed benefit under any other vertical of PMAY-U 2.0"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "paths": [
+    {
+      "id": "blc",
+      "label": "Beneficiary Led Construction (BLC)",
+      "rule": {
+        "all": [
+          {
+            "any": [
+              {
+                "id": "B1",
+                "text": "BLC. Needed: annual household income up to Rs 3 lakh (EWS).",
+                "field": "pmay_u.annual_household_income_inr",
+                "op": "<=",
+                "value": 300000,
+                "sources": [
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 20,
+                    "printed_page": 6,
+                    "clause": "5.1.1",
+                    "markers": [
+                      "5.1.1"
+                    ],
+                    "chunk_id": "446508bbfb92b466",
+                    "quote": "financial assistance to individual eligible families belonging to EWS categories"
+                  },
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 17,
+                    "printed_page": 3,
+                    "clause": "3.3",
+                    "markers": [
+                      "3.3"
+                    ],
+                    "chunk_id": "0eddcf43440ab073",
+                    "quote": "EWS households are defined as households with an annual income of up to ₹3 lakh."
+                  }
+                ]
+              },
+              {
+                "id": "B2",
+                "blocked": "state_decides",
+                "text": "BLC. Unknown if income is above Rs 3 lakh and up to Rs 9 lakh.",
+                "interpretation": "Only EWS households qualify, and States may redefine the EWS income limit with MoHUA's agreement. The guideline does not say which have. (Above Rs 9 lakh, U1 decides.)",
+                "when": {
+                  "field": "pmay_u.annual_household_income_inr",
+                  "op": ">",
+                  "value": 300000
+                },
+                "sources": [
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 17,
+                    "printed_page": 3,
+                    "clause": "3.3",
+                    "markers": [
+                      "3.3"
+                    ],
+                    "chunk_id": "0eddcf43440ab073",
+                    "quote": "States/UTs shall have the flexibility to redefine the annual income criteria of EWS"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "any": [
+              {
+                "id": "B3",
+                "text": "BLC. Needed: own land, or land rights (patta) given by the State.",
+                "field": "pmay_u.blc_land",
+                "op": "in",
+                "value": [
+                  "own_land",
+                  "patta"
+                ],
+                "sources": [
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 20,
+                    "printed_page": 6,
+                    "clause": "5.1.1",
+                    "markers": [
+                      "5.1.1"
+                    ],
+                    "chunk_id": "446508bbfb92b466",
+                    "quote": "to construct new pucca houses (an all-weather dwelling unit) on their own available land"
+                  },
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 20,
+                    "printed_page": 6,
+                    "clause": "5.1.2",
+                    "markers": [
+                      "5.1.2"
+                    ],
+                    "chunk_id": "446508bbfb92b466",
+                    "quote": "land rights (pattas) to the family, making them eligible beneficiaries under the BLC vertical"
+                  }
+                ]
+              },
+              {
+                "id": "B4",
+                "blocked": "state_decides",
+                "text": "BLC. Unknown if the family has neither land nor a patta.",
+                "interpretation": "Cl. 5.1.2: States \"may provide\" a patta to landless families, which makes them eligible. Whether the State will is not known.",
+                "when": {
+                  "field": "pmay_u.blc_land",
+                  "op": "==",
+                  "value": "none"
+                },
+                "sources": [
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 20,
+                    "printed_page": 6,
+                    "clause": "5.1.2",
+                    "markers": [
+                      "5.1.2"
+                    ],
+                    "chunk_id": "446508bbfb92b466",
+                    "quote": "In the case of landless beneficiaries, States/UTs at their own expense may provide heritable, but non-transferable land rights (pattas)"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "B5",
+            "text": "BLC. Not eligible for an enhancement, extension or renovation of an existing house.",
+            "field": "pmay_u.blc_work",
+            "op": "==",
+            "value": "new_house",
+            "sources": [
+              {
+                "doc_id": "pmay_u_operational_guidelines",
+                "page": 20,
+                "printed_page": 6,
+                "clause": "5.1.4",
+                "markers": [
+                  "5.1.4"
+                ],
+                "chunk_id": "446508bbfb92b466",
+                "quote": "Enhancement, extension, and renovation of the existing house are not permissible under the Scheme."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "ahp",
+      "label": "Affordable Housing in Partnership (AHP)",
+      "rule": {
+        "any": [
+          {
+            "id": "A1",
+            "text": "AHP. Needed: annual household income up to Rs 3 lakh (EWS).",
+            "field": "pmay_u.annual_household_income_inr",
+            "op": "<=",
+            "value": 300000,
+            "sources": [
+              {
+                "doc_id": "pmay_u_operational_guidelines",
+                "page": 24,
+                "printed_page": 10,
+                "clause": "5.2.1",
+                "markers": [
+                  "5.2.1"
+                ],
+                "chunk_id": "8e452de80db8a227",
+                "quote": "shall provide Central Assistance to EWS beneficiaries for owning a pucca house"
+              },
+              {
+                "doc_id": "pmay_u_operational_guidelines",
+                "page": 17,
+                "printed_page": 3,
+                "clause": "3.3",
+                "markers": [
+                  "3.3"
+                ],
+                "chunk_id": "0eddcf43440ab073",
+                "quote": "EWS households are defined as households with an annual income of up to ₹3 lakh."
+              }
+            ]
+          },
+          {
+            "id": "A2",
+            "blocked": "state_decides",
+            "text": "AHP. Unknown if income is above Rs 3 lakh and up to Rs 9 lakh.",
+            "interpretation": "Only EWS households qualify, and States may redefine the EWS income limit with MoHUA's agreement. The guideline does not say which have. (Above Rs 9 lakh, U1 decides.)",
+            "when": {
+              "field": "pmay_u.annual_household_income_inr",
+              "op": ">",
+              "value": 300000
+            },
+            "sources": [
+              {
+                "doc_id": "pmay_u_operational_guidelines",
+                "page": 17,
+                "printed_page": 3,
+                "clause": "3.3",
+                "markers": [
+                  "3.3"
+                ],
+                "chunk_id": "0eddcf43440ab073",
+                "quote": "States/UTs shall have the flexibility to redefine the annual income criteria of EWS"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "iss",
+      "label": "Interest Subsidy Scheme (ISS)",
+      "rule": {
+        "all": [
+          {
+            "id": "S1",
+            "text": "ISS. Not eligible if the home loan was sanctioned or disbursed before 01.09.2024.",
+            "field": "pmay_u.iss_loan_timing",
+            "op": "!=",
+            "value": "before_2024_09_01",
+            "sources": [
+              {
+                "doc_id": "pmay_u_operational_guidelines",
+                "page": 37,
+                "printed_page": 23,
+                "clause": "5.4.1",
+                "markers": [
+                  "5.4.1"
+                ],
+                "chunk_id": "e4b1adfc4bc7a7cb",
+                "quote": "Subsidy will be provided on home loans sanctioned and disbursed on 01.09.2024 or after"
+              }
+            ]
+          },
+          {
+            "any": [
+              {
+                "id": "S2",
+                "text": "ISS. Needed: the loan is for purchase, re-purchase or construction of a house.",
+                "field": "pmay_u.iss_purpose",
+                "op": "!=",
+                "value": "other",
+                "sources": [
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 37,
+                    "printed_page": 23,
+                    "clause": "5.4.1",
+                    "markers": [
+                      "5.4.1"
+                    ],
+                    "chunk_id": "e4b1adfc4bc7a7cb",
+                    "quote": "for purchase/ re-purchase/construction of houses"
+                  }
+                ]
+              },
+              {
+                "id": "S3",
+                "blocked": "ambiguous",
+                "text": "ISS. Unknown if the loan is for something else (an extension, renovation, ...).",
+                "interpretation": "Cl. 5.4.1 names three purposes and does not rule out others. Cl. 5.1.4 bars extensions and renovations \"under the Scheme\", but stands in the BLC section.",
+                "when": {
+                  "field": "pmay_u.iss_purpose",
+                  "op": "==",
+                  "value": "other"
+                },
+                "sources": [
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 37,
+                    "printed_page": 23,
+                    "clause": "5.4.1",
+                    "markers": [
+                      "5.4.1"
+                    ],
+                    "chunk_id": "e4b1adfc4bc7a7cb",
+                    "quote": "for purchase/ re-purchase/construction of houses"
+                  },
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 20,
+                    "printed_page": 6,
+                    "clause": "5.1.4",
+                    "markers": [
+                      "5.1.4"
+                    ],
+                    "chunk_id": "446508bbfb92b466",
+                    "quote": "Enhancement, extension, and renovation of the existing house are not permissible under the Scheme."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "S4",
+            "text": "ISS. Not eligible if the loan is above Rs 25 lakh.",
+            "field": "pmay_u.iss_loan_amount_inr",
+            "op": "<=",
+            "value": 2500000,
+            "sources": [
+              {
+                "doc_id": "pmay_u_operational_guidelines",
+                "page": 38,
+                "printed_page": 24,
+                "clause": "5.4.5(iv)",
+                "markers": [
+                  "5.4.5",
+                  "iv."
+                ],
+                "chunk_id": "d93133e21b0eccaf",
+                "quote": "Only loan up to ₹25 lakh with the house value up to ₹35 lakh will be eligible for subsidy under this vertical."
+              }
+            ]
+          },
+          {
+            "id": "S5",
+            "text": "ISS. Not eligible if the house value is above Rs 35 lakh.",
+            "field": "pmay_u.iss_house_value_inr",
+            "op": "<=",
+            "value": 3500000,
+            "sources": [
+              {
+                "doc_id": "pmay_u_operational_guidelines",
+                "page": 38,
+                "printed_page": 24,
+                "clause": "5.4.5(iv)",
+                "markers": [
+                  "5.4.5",
+                  "iv."
+                ],
+                "chunk_id": "d93133e21b0eccaf",
+                "quote": "Only loan up to ₹25 lakh with the house value up to ₹35 lakh will be eligible for subsidy under this vertical."
+              }
+            ]
+          },
+          {
+            "id": "S6",
+            "text": "ISS. Not eligible if the carpet area is above 120 sqm.",
+            "field": "pmay_u.iss_carpet_area_sqm",
+            "op": "<=",
+            "value": 120,
+            "sources": [
+              {
+                "doc_id": "pmay_u_operational_guidelines",
+                "page": 37,
+                "printed_page": 23,
+                "clause": "5.4.3",
+                "markers": [
+                  "5.4.3"
+                ],
+                "chunk_id": "e4b1adfc4bc7a7cb",
+                "quote": "The carpet area of houses under this component shall be up to 120 sqm."
+              }
+            ]
+          },
+          {
+            "any": [
+              {
+                "id": "S7",
+                "text": "ISS. Accepted: a loan tenure of more than 5 years.",
+                "field": "pmay_u.iss_tenure_years",
+                "op": ">",
+                "value": 5,
+                "sources": [
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 37,
+                    "printed_page": 23,
+                    "clause": "5.4.3",
+                    "markers": [
+                      "5.4.3"
+                    ],
+                    "chunk_id": "e4b1adfc4bc7a7cb",
+                    "quote": "shall be provided to eligible beneficiaries having a loan tenure of more than five years"
+                  }
+                ]
+              },
+              {
+                "id": "S8",
+                "blocked": "ambiguous",
+                "text": "ISS. Unknown if the loan tenure is 5 years or less.",
+                "interpretation": "Cl. 5.4.3 gives the maximum subsidy for tenures above five years. It does not say whether shorter loans get less or nothing.",
+                "when": {
+                  "field": "pmay_u.iss_tenure_years",
+                  "op": "<=",
+                  "value": 5
+                },
+                "sources": [
+                  {
+                    "doc_id": "pmay_u_operational_guidelines",
+                    "page": 37,
+                    "printed_page": 23,
+                    "clause": "5.4.3",
+                    "markers": [
+                      "5.4.3"
+                    ],
+                    "chunk_id": "e4b1adfc4bc7a7cb",
+                    "quote": "shall be provided to eligible beneficiaries having a loan tenure of more than five years"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "not": {
+              "any": [
+                {
+                  "id": "S9",
+                  "text": "ISS. Not eligible if this property has already received the subsidy, including for an earlier owner.",
+                  "field": "pmay_u.iss_property_already_subsidised",
+                  "op": "==",
+                  "value": true,
+                  "sources": [
+                    {
+                      "doc_id": "pmay_u_operational_guidelines",
+                      "page": 37,
+                      "printed_page": 23,
+                      "clause": "5.4.5(i)",
+                      "markers": [
+                        "5.4.5",
+                        "i."
+                      ],
+                      "chunk_id": "d93133e21b0eccaf",
+                      "quote": "The subsidy under the scheme will be provided only once for a property."
+                    }
+                  ]
+                },
+                {
+                  "id": "S10",
+                  "text": "ISS. Not eligible after moving the loan to another lender (balance transfer).",
+                  "field": "pmay_u.iss_balance_transfer",
+                  "op": "==",
+                  "value": true,
+                  "sources": [
+                    {
+                      "doc_id": "pmay_u_operational_guidelines",
+                      "page": 37,
+                      "printed_page": 23,
+                      "clause": "5.4.5(iii)",
+                      "markers": [
+                        "5.4.5",
+                        "iii."
+                      ],
+                      "chunk_id": "d93133e21b0eccaf",
+                      "quote": "another PLI for balance transfer, such beneficiary will not be eligible to claim the benefit of interest subsidy again"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "caveats": [
+    {
+      "id": "UC1",
+      "text": "The State may set a date by which the family must have been living in that urban area.",
+      "sources": [
+        {
+          "doc_id": "pmay_u_operational_guidelines",
+          "page": 15,
+          "printed_page": 1,
+          "clause": "1.6",
+          "markers": [
+            "1.6"
+          ],
+          "chunk_id": "4ff004d5d4686fb9",
+          "quote": "may decide a cut-off date on which beneficiaries have to be a resident of that urban area"
+        }
+      ]
+    },
+    {
+      "id": "UC2",
+      "text": "Every family member should have an Aadhaar number or Virtual ID.",
+      "sources": [
+        {
+          "doc_id": "pmay_u_operational_guidelines",
+          "page": 17,
+          "printed_page": 3,
+          "clause": "3.8",
+          "markers": [
+            "3.8"
+          ],
+          "chunk_id": "ed397ddb6b342bd9",
+          "quote": "All eligible beneficiaries (including family members) should have an Aadhaar/ Aadhaar Virtual ID"
+        }
+      ]
+    },
+    {
+      "id": "UC3",
+      "text": "Families whose parents got a pucca house under an earlier scheme are considered after the others.",
+      "sources": [
+        {
+          "doc_id": "pmay_u_operational_guidelines",
+          "page": 17,
+          "printed_page": 3,
+          "clause": "3.5",
+          "markers": [
+            "3.5"
+          ],
+          "chunk_id": "ed397ddb6b342bd9",
+          "quote": "if a pucca house has been provided to the parents of any eligible beneficiary under the previous housing schemes"
+        }
+      ]
+    },
+    {
+      "id": "UC6",
+      "text": "BLC and AHP: the State may have set an EWS income limit other than Rs 3 lakh.",
+      "sources": [
+        {
+          "doc_id": "pmay_u_operational_guidelines",
+          "page": 17,
+          "printed_page": 3,
+          "clause": "3.3",
+          "markers": [
+            "3.3"
+          ],
+          "chunk_id": "0eddcf43440ab073",
+          "quote": "States/UTs shall have the flexibility to redefine the annual income criteria of EWS"
+        }
+      ]
+    },
+    {
+      "id": "UC7",
+      "text": "The State must have signed an agreement (MoA) with the Ministry to take part.",
+      "sources": [
+        {
+          "doc_id": "pmay_u_operational_guidelines",
+          "page": 16,
+          "printed_page": 2,
+          "clause": "1.7",
+          "markers": [
+            "1.7"
+          ],
+          "chunk_id": "4ff004d5d4686fb9",
+          "quote": "States/UTs should agree to fulfil the prescribed reforms within the specified timeline by signing a Memorandum of Agreement (MoA) with MoHUA"
+        }
+      ]
+    },
+    {
+      "id": "UC4",
+      "text": "BLC: the house must have a carpet area of 30 to 45 sqm.",
+      "sources": [
+        {
+          "doc_id": "pmay_u_operational_guidelines",
+          "page": 20,
+          "printed_page": 6,
+          "clause": "5.1.3",
+          "markers": [
+            "5.1.3"
+          ],
+          "chunk_id": "446508bbfb92b466",
+          "quote": "all-weather pucca house of minimum 30 sqm. and maximum of 45 sqm. carpet area"
+        }
+      ]
+    },
+    {
+      "id": "UC5",
+      "text": "ISS: the income and property value assessed by the lender count.",
+      "sources": [
+        {
+          "doc_id": "pmay_u_operational_guidelines",
+          "page": 38,
+          "printed_page": 24,
+          "clause": "5.4.5(iv)",
+          "markers": [
+            "5.4.5",
+            "iv."
+          ],
+          "chunk_id": "d93133e21b0eccaf",
+          "quote": "If the family income or property value as assessed by PLI for sanction of loan is higher than eligibility limit, loan will not be eligible for subsidy."
+        }
+      ]
+    }
+  ]
+}
