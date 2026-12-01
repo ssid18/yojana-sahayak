@@ -10,6 +10,7 @@ import pytest
 from app.eligibility.engine import (
     CLOSING,
     AnswerError,
+    Outcome,
     Tri,
     Verdict,
     Why,
@@ -40,7 +41,7 @@ B = [
     "pm_kisan.income_tax_last_ay",
 ]
 E = "pm_kisan.nri"
-N = "pm_kisan.highest_monthly_pension_inr"
+N = "pm_kisan.govt_pension_inr"
 DOMAIN: dict[str, list[Any]] = {
     **{b: [True, False] for b in B},
     E: ["no", "existing_beneficiary", "new_applicant"],
@@ -336,6 +337,53 @@ def test_deciding_leaves() -> None:
     assert run(rule_file, {}).deciding == ()
 
 
+def test_holding_open_names_only_the_leaves_that_matter() -> None:
+    ids = Ids()
+    # K2 and K4 are unknown too, but K1 settles the first group and K3 the second
+    rule_file = rules(
+        {
+            "all": [
+                {"any": [cond(ids, B[0]), cond(ids, B[1])]},
+                {"not": {"all": [cond(ids, B[2]), cond(ids, B[3])]}},
+                cond(ids, B[4]),
+                {"not": {"any": [blocked(ids, (E, "==", "new_applicant")), cond(ids, B[5])]}},
+            ]
+        }
+    )
+    answers = {B[0]: True, B[2]: False, E: "new_applicant", B[5]: False}
+    result = run(rule_file, answers)
+    assert result.verdict is MAYBE and result.holding_open == ("K5", "K6")
+    assert run(rule_file, {**answers, B[4]: True}).holding_open == ("K6",)
+    assert run(rule_file, {**answers, B[4]: False}).holding_open == ()
+    done = run(rule_file, {**answers, B[4]: True, E: "no"})
+    assert done.verdict is YES and done.holding_open == () and done.deciding == ()
+
+
+def test_outcome_is_about_the_person_not_the_wording_of_the_rule() -> None:
+    ids = Ids()
+    rule_file = rules(
+        {
+            "all": [
+                cond(ids, B[0]),
+                {"not": {"any": [cond(ids, B[1]), blocked(ids, (E, "==", "new_applicant"))]}},
+                {"not": {"not": cond(ids, B[2])}},
+                {"any": [cond(ids, B[3]), blocked(ids, (E, "==", "no"))]},
+            ]
+        }
+    )
+
+    def outcomes(answers: dict) -> list[Outcome]:
+        return [x.outcome for x in run(rule_file, answers).leaves]
+
+    met, not_met = Outcome.MET, Outcome.NOT_MET
+    open_, other = Outcome.OPEN, Outcome.NOT_APPLICABLE
+    good = {B[0]: True, B[1]: False, B[2]: True, B[3]: True, E: "existing_beneficiary"}
+    assert outcomes(good) == [met, met, other, met, met, other]
+    bad = {B[0]: False, B[1]: True, B[2]: False, B[3]: False, E: "new_applicant"}
+    assert outcomes(bad) == [not_met, not_met, open_, not_met, not_met, other]
+    assert outcomes({}) == [open_] * 6
+
+
 def test_assessment_carries_notices_and_closing_but_no_answers() -> None:
     rule_file = rules(cond(Ids(), N, ">=", 10000), not_covered=["something else"])
     result = assess(rule_file, {N: 77777}, reviewed=everything(rule_file), notices=["stale"])
@@ -508,6 +556,18 @@ def test_asks_in_rule_order() -> None:
     ids = Ids()
     rule_file = rules({"all": [cond(ids, B[3]), cond(ids, B[1]), cond(ids, B[2])]})
     assert run(rule_file, {}).ask == (B[3], B[1], B[2])
+
+
+def test_asks_for_a_total_before_its_part() -> None:
+    ids = Ids()
+    part, total = "pmay_g.irrigated_acres_one_member", "pmay_g.irrigated_acres_total"
+    enterprise = "pmay_g.registered_enterprise"
+    leaves = [cond(ids, enterprise), cond(ids, part, ">=", 2.5), cond(ids, total, ">=", 9)]
+    rule_file = rules({"not": {"any": leaves}}, scheme_id="pmay_g")
+    assert run(rule_file, {}).ask == (enterprise, total, part)
+    # a total that cannot matter itself is not asked for just because of its part
+    alone = rules({"not": cond(ids, part, ">=", 2.5)}, scheme_id="pmay_g")
+    assert run(alone, {}).ask == (part,)
 
 
 def test_exclusions_only_keeps_asking_until_every_exclusion_is_settled() -> None:

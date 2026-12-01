@@ -21,7 +21,7 @@ The indexed document lists exclusions only, so the result is never "eligible": e
 | G14 | Unknown if only another member pays income tax. | As G13: the SOP does not say who pays. | para 2(iii)(g) | 1 |
 | G15 | Excluded if the head of the household pays professional tax. | The SOP does not say who pays. Read narrowly: the head of the household. (Items d and f say "any member"; this one does not.) | para 2(iii)(h) | 1 |
 | G16 | Unknown if only another member pays professional tax. | As G15: the SOP does not say who pays. | para 2(iii)(h) | 1 |
-| G17 | Excluded if one member alone owns 2.5 acres or more of irrigated land. | The SOP does not say whether members' land is added up. Read narrowly: one member's own land. | para 2(iii)(i) | 1 |
+| G17 | Excluded if one member alone owns 2.5 acres or more of irrigated land. | The SOP does not say whether members' land is added up. Read narrowly: one member's own land. The SOP has no irrigation-equipment condition. | para 2(iii)(i) | 1 |
 | G18 | Unknown if the household reaches 2.5 irrigated acres only when members' land is added up. | As G17. | para 2(iii)(i) | 1 |
 | G19 | Excluded if one member alone owns 5 acres or more of unirrigated land. | As G17. "5 acres of more" is read as "or more". | para 2(iii)(j) | 1 |
 | G20 | Unknown if the household reaches 5 unirrigated acres only when members' land is added up. | As G17. "5 acres of more" is read as "or more". | para 2(iii)(j) | 1 |

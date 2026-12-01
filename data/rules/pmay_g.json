@@ -412,7 +412,7 @@
                       "field": "pmay_g.irrigated_acres_one_member",
                       "op": ">=",
                       "value": 2.5,
-                      "interpretation": "The SOP does not say whether members' land is added up. Read narrowly: one member's own land.",
+                      "interpretation": "The SOP does not say whether members' land is added up. Read narrowly: one member's own land. The SOP has no irrigation-equipment condition.",
                       "sources": [
                         {
                           "doc_id": "pmay_g_deletion_sop_2025",

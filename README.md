@@ -50,6 +50,37 @@ abstains when the documents don't cover the question.
 - Code, not the model, adds scheme labels ("PMAY-U: …"), source links with page numbers,
   and staleness notices for documents with known age problems.
 
+**Eligibility engine** (`app/eligibility/`, rules in `data/rules/`), offline and separate
+from the question answering above:
+
+- Rules are written by hand as JSON: nested all / any / not over conditions on a registry
+  of typed attributes. No LLM writes or evaluates them. Each rule carries its clause, page
+  and exact quote.
+- Three-valued (Kleene) logic: every condition is met, not met or unknown, and a definite
+  verdict never depends on an unknown. Only answers that could still change the verdict are
+  asked for.
+- **Where the sources are silent, ambiguous or conflict, the result is unknown, never "not
+  eligible".** Such points are explicit rules that can hold a verdict open but never decide
+  it.
+- A person reviewed every rule in a one-page table per scheme
+  ([PM-KISAN](data/rules/review/pm_kisan.md), [PMAY-U 2.0](data/rules/review/pmay_u.md),
+  [PMAY-G](data/rules/review/pmay_g.md)). A fingerprint of each approved rule is stored; if
+  a rule, its sources, its attribute or the way rules are combined changes, it counts as
+  unreviewed and becomes unknown.
+- A result gives the verdict, the clause and page of each condition, why anything is
+  unknown, and the staleness notice of the document. Answers are never stored, logged or
+  printed.
+
+| Scheme | Rules | of which can only give "unknown" | Possible verdicts |
+|---|---:|---:|---|
+| PM-KISAN | 20 | 8 | likely eligible, likely not eligible, unknown |
+| PMAY-U 2.0 (BLC, AHP and ISS separately; rental housing not covered) | 26 | 8 | likely eligible, likely not eligible, unknown |
+| PMAY-G | 23 | 11 | likely excluded, unknown; never "eligible", because the indexed document lists exclusions only |
+
+Limits: the same author wrote the rules and their tests, so the review of the tables is the
+only independent check that a clause was read correctly. The PM-KISAN guidelines date from
+2020 and their 5-year window has ended. The follow-up questions are drafts, in English only.
+
 ## Indexed documents
 
 | Scheme | Document |
@@ -210,6 +241,23 @@ uv run python scripts/ask.py "What are the income limits under PMAY-U 2.0?"
 uv run python scripts/ask.py -i                # interactive; the model loads once
 ```
 
+Check eligibility (offline; no model, index or network):
+
+```powershell
+uv run python scripts/check_eligibility.py pm_kisan                # asks questions one by one
+uv run python scripts/check_eligibility.py pmay_u --path blc       # one way to qualify
+uv run python scripts/check_eligibility.py pmay_g --answers me.json --all
+uv run python scripts/check_eligibility.py pm_kisan --questions    # attributes for an answers file
+```
+
+Maintain the rules:
+
+```powershell
+uv run python -m app.eligibility.source_check          # quotes, clauses and pages against the PDFs
+uv run python -m app.eligibility.review_table          # regenerate the review tables
+uv run python -m app.eligibility.review_lock pm_kisan --reviewed-on <DATE>   # after a review
+```
+
 Evaluate (run folders are written to `eval/reports/` and are not committed):
 
 ```powershell
@@ -240,4 +288,5 @@ uv run ruff format --check .
 
 Tests never download documents, load embedding models or call external APIs: they use
 generated PDFs about a fictional scheme, fake vectors, a temporary Qdrant folder and fake
-model replies.
+model replies. One check compares the eligibility rules with the real source PDFs; it is
+skipped where they are not present.

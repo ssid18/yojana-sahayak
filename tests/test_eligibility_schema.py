@@ -26,7 +26,7 @@ SOURCE = {
     "quote": "a quote that is long enough",
 }
 LAND = "pm_kisan.owns_cultivable_land"
-PENSION = "pm_kisan.highest_monthly_pension_inr"
+PENSION = "pm_kisan.govt_pension_inr"
 NRI = "pm_kisan.nri"
 
 

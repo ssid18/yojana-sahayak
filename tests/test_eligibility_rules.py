@@ -28,7 +28,8 @@ KISAN: dict[str, Any] = {
     "pm_kisan.political_office": False,
     "pm_kisan.serving_govt_employee": "none",
     "pm_kisan.retired_govt_employee": "none",
-    "pm_kisan.highest_monthly_pension_inr": 0,
+    "pm_kisan.govt_pension_inr": 0,
+    "pm_kisan.other_pension_inr": 0,
     "pm_kisan.income_tax_last_ay": False,
     "pm_kisan.practising_professional": "none",
     "pm_kisan.nri": "no",
@@ -114,7 +115,8 @@ KISAN_ROWS = [
     ("K9", {"political_office": True}, NO),
     ("K10", {"serving_govt_employee": "other"}, NO),
     ("K11", {"serving_govt_employee": "contract_or_temporary"}, MAYBE),
-    ("K12", {"highest_monthly_pension_inr": 10000}, NO),
+    ("K12", {"govt_pension_inr": 10000}, NO),
+    ("K20", {"other_pension_inr": 10000}, MAYBE),
     ("K13", {"retired_govt_employee": "other"}, MAYBE),
     ("K14", {"income_tax_last_ay": True}, NO),
     ("K15", {"practising_professional": "listed"}, NO),
@@ -232,9 +234,22 @@ def test_every_row_is_tested(scheme: str, rows: list) -> None:
 # ---------------------------------------------------------------- both sides of each limit
 
 
-@pytest.mark.parametrize(("pension", "expected"), [(9999, YES), (9999.99, YES), (10000, NO)])
-def test_pension_limit(pension: float, expected: Verdict) -> None:
-    assert kisan(highest_monthly_pension_inr=pension).verdict is expected
+@pytest.mark.parametrize(
+    ("kind", "pension", "expected"),
+    [
+        ("govt_pension_inr", 9999.99, YES),
+        ("govt_pension_inr", 10000, NO),
+        ("other_pension_inr", 9999.99, YES),
+        ("other_pension_inr", 10000, MAYBE),
+        ("other_pension_inr", 50000, MAYBE),
+    ],
+)
+def test_pension_limits(kind: str, pension: float, expected: Verdict) -> None:
+    assert kisan(**{kind: pension}).verdict is expected
+
+
+def test_pensions_of_different_kinds_are_not_added_up() -> None:
+    assert kisan(govt_pension_inr=6000, other_pension_inr=6000).verdict is YES
 
 
 @pytest.mark.parametrize(
@@ -313,12 +328,11 @@ def test_land_acquired_after_the_cut_off_is_never_not_eligible_by_itself() -> No
         ("other", 10000, NO),
         ("other", 25000, NO),
         ("only_group_d", 0, YES),
-        ("none", 9999, YES),
-        ("none", 10000, NO),  # a pension from elsewhere, (iv) read literally
+        ("none", 0, YES),
     ],
 )
 def test_retired_employees(retired: str, pension: int, expected: Verdict) -> None:
-    result = kisan(retired_govt_employee=retired, highest_monthly_pension_inr=pension)
+    result = kisan(retired_govt_employee=retired, govt_pension_inr=pension)
     assert result.verdict is expected
 
 

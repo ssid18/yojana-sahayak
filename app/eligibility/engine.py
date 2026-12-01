@@ -10,7 +10,7 @@ Both leave the leaf UNKNOWN, but only the first is asked for again. Results carr
 answer values, and nothing here logs or stores them.
 """
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
@@ -85,11 +85,21 @@ class Why(Enum):
     UNREVIEWED = "the rule has not been reviewed"
 
 
+class Outcome(Enum):
+    """What a leaf means for the person, whichever way its rule is written."""
+
+    MET = "met"  # a requirement is satisfied, or an exclusion does not apply
+    NOT_MET = "not met"
+    OPEN = "unknown"
+    NOT_APPLICABLE = "does not apply"  # a blocked leaf whose case this is not
+
+
 @dataclass(frozen=True)
 class LeafResult:
     id: str
     text: str
     value: Tri
+    outcome: Outcome
     why: Why | None  # set only if value is UNKNOWN
     note: str | None  # blocked leaves and interpreted conditions
     sources: tuple[Source, ...]
@@ -104,6 +114,7 @@ class PathResult:
     # exclusions_only: every listed exclusion is known not to apply. Not "eligible".
     no_exclusion_applies: bool
     deciding: tuple[str, ...]  # "likely not eligible": the leaves that decide it
+    holding_open: tuple[str, ...]  # "unknown": the leaves that keep it open
     leaves: tuple[LeafResult, ...]
 
 
@@ -210,16 +221,25 @@ class _Evaluation:
             no_exclusion_applies=(
                 self.exclusions_only and self.value(self.tree, included=True) is Tri.TRUE
             ),
-            deciding=tuple(self.deciding(self.tree)) if value is Tri.FALSE else (),
-            leaves=tuple(self.leaf_result(x) for x in leaves(self.tree)),
+            deciding=self.behind(self.tree, Tri.FALSE) if value is Tri.FALSE else (),
+            holding_open=self.behind(self.tree, Tri.UNKNOWN) if value is Tri.UNKNOWN else (),
+            leaves=tuple(self.leaf_result(x, wanted) for x, wanted in _signed(self.tree)),
         )
 
-    def leaf_result(self, leaf: Leaf) -> LeafResult:
+    def leaf_result(self, leaf: Leaf, wanted: Tri) -> LeafResult:
+        """`wanted`: the value that counts in the person's favour."""
         value = self.leaf(leaf)
+        if value is Tri.UNKNOWN:
+            outcome = Outcome.OPEN
+        elif isinstance(leaf, Blocked):
+            outcome = Outcome.NOT_APPLICABLE
+        else:
+            outcome = Outcome.MET if value is wanted else Outcome.NOT_MET
         return LeafResult(
             id=leaf.id,
             text=leaf.text,
             value=value,
+            outcome=outcome,
             why=self.why(leaf) if value is Tri.UNKNOWN else None,
             note=leaf.interpretation,
             sources=tuple(leaf.sources),
@@ -233,24 +253,25 @@ class _Evaluation:
             return Why.UNSETTLED
         return Why.CANNOT_SAY if test.field in self.answers else Why.NOT_ANSWERED
 
-    def deciding(self, node: Leaf | Group, *, wanted: Tri = Tri.FALSE) -> list[str]:
-        """The leaves that give `node` the definite value it has (`wanted`)."""
+    def behind(self, node: Leaf | Group, value: Tri) -> tuple[str, ...]:
+        """The leaves that give `node` the value it has."""
         if not isinstance(node, Group):
-            return [node.id]
+            return (node.id,)
         if node.not_ is not None:
-            return self.deciding(node.not_, wanted=not_(wanted))
-        return [
+            return self.behind(node.not_, not_(value))
+        return tuple(
             leaf_id
             for child in node.children
-            if self.value(child) is wanted
-            for leaf_id in self.deciding(child, wanted=wanted)
-        ]
+            if self.value(child) is value
+            for leaf_id in self.behind(child, value)
+        )
 
     # ------------------------------------------------------------ follow-up questions
 
     def ask(self) -> tuple[str, ...]:
-        """Unanswered attributes whose answer could still change the verdict, in rule order
-        (exclusions_only: or settle whether any listed exclusion applies).
+        """Unanswered attributes whose answer could still change the verdict, in rule order,
+        a total before its part (exclusions_only: or settle whether any listed exclusion
+        applies).
 
         An attribute is left out only if its possible answers, and leaving it unanswered,
         all lead to the same outcome, whatever the other unanswered attributes turn out to
@@ -258,15 +279,19 @@ class _Evaluation:
         """
         tests = [t for t in map(comparison, leaves(self.tree)) if t is not None]
         fields = dict.fromkeys(t.field for t in tests if t.field not in self.answers)
-        return tuple(f for f in fields if self.matters(f, tests))
+        asked = [f for f in fields if self.matters(f, tests)]
+        with_totals = [(REGISTRY[f].at_most, f) for f in asked]
+        return tuple(dict.fromkeys(x for pair in with_totals for x in pair if x in asked))
 
     def matters(self, field: str, tests: list[Comparison]) -> bool:
-        samples = self.samples(REGISTRY[field], [t for t in tests if t.field == field])
+        own = [t for t in tests if t.field == field]
+        # One answer of each kind is enough: those no test tells apart behave the same.
+        kinds = {tuple(t.holds(v) for t in own): v for v in self.samples(REGISTRY[field], own)}
         # None (unanswered) is compared too: if every answer gives the same definite
         # verdict, an answer is still needed to reach it.
         return any(
             first is not second
-            for a, b in combinations([*samples, None], 2)
+            for a, b in combinations([*kinds.values(), None], 2)
             for first, second in self.pairs(self.tree, field, a, b)
         )
 
@@ -312,6 +337,15 @@ class _Evaluation:
         if isinstance(node, Blocked):
             values = [(_held_open(x), _held_open(y)) for x, y in values]
         return set(values)
+
+
+def _signed(node: Leaf | Group, wanted: Tri = Tri.TRUE) -> Iterator[tuple[Leaf, Tri]]:
+    """Every leaf with the value that helps the tree to be TRUE."""
+    if not isinstance(node, Group):
+        yield node, wanted
+        return
+    for child in node.children:
+        yield from _signed(child, not_(wanted) if node.not_ is not None else wanted)
 
 
 def _always_blocked(leaf: Leaf) -> bool:

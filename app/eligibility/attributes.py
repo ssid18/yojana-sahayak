@@ -204,11 +204,22 @@ _ATTRIBUTES = [
         ),
     ),
     Attribute(
-        "pm_kisan.highest_monthly_pension_inr",
+        "pm_kisan.govt_pension_inr",
         "number",
         _K,
-        "What is the highest monthly retirement pension anyone in your family receives, not "
-        f"counting people retired from a {_GROUP_D} post? Enter 0 if nobody does.",
+        "What is the highest monthly pension anyone in your family receives as someone retired "
+        "from a Central or State Government office, a PSE, an attached office or autonomous "
+        f"government institution, or a local body, not counting people retired from a {_GROUP_D} "
+        "post? Enter 0 if nobody does.",
+        unit="rupees per month",
+    ),
+    Attribute(
+        "pm_kisan.other_pension_inr",
+        "number",
+        _K,
+        "What is the highest other monthly pension anyone in your family receives (from a "
+        "private employer, a family pension, ...), not counting people retired from a "
+        f"{_GROUP_D} post? Enter 0 if nobody does.",
         unit="rupees per month",
     ),
     Attribute(
