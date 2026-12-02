@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -104,6 +104,12 @@ class Settings(BaseSettings):
     llm_max_completion_tokens: int = 2048
     # Answer prompt in app/prompts/<version>.md (older versions stay in the repo).
     llm_prompt_version: Literal["answer_v1", "answer_v2"] = "answer_v2"
+
+    # --- Chat ---
+    # Sessions live in memory only and are forgotten after this much inactivity.
+    chat_session_idle_minutes: int = Field(default=30, ge=1)
+    # Bot questions per eligibility check, counting repeats and the scheme question.
+    chat_max_questions: int = Field(default=20, ge=1)
 
     @model_validator(mode="after")
     def _retrieval_limits(self) -> "Settings":

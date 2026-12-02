@@ -107,6 +107,8 @@ _YOU = "the applicant"
 _K = "husband, wife and minor children"
 _U = "husband, wife, unmarried sons and unmarried daughters"
 _G = "the household (not defined in the PMAY-G document)"
+# What "family" means in a scheme's questions; PMAY-G defines neither family nor household.
+FAMILY_MEANS = {"pm_kisan": _K, "pmay_u": _U}
 _GROUP_D = "Multi Tasking Staff / Class IV / Group D"
 _TAX_OPTIONS = (
     ("nobody", "Nobody"),
