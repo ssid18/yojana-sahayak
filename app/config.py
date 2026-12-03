@@ -105,6 +105,11 @@ class Settings(BaseSettings):
     # Answer prompt in app/prompts/<version>.md (older versions stay in the repo).
     llm_prompt_version: Literal["answer_v1", "answer_v2"] = "answer_v2"
 
+    # --- Router: labels each new chat message (same model, its own effort and limit) ---
+    router_prompt_version: Literal["router_v1"] = "router_v1"
+    router_reasoning_effort: Literal["low", "medium", "high"] = "low"
+    router_max_completion_tokens: int = Field(default=1024, ge=64)
+
     # --- Chat ---
     # Sessions live in memory only and are forgotten after this much inactivity.
     chat_session_idle_minutes: int = Field(default=30, ge=1)
