@@ -5,8 +5,8 @@ government schemes. You can ask in English, Hindi or Hinglish. Answers are in En
 every factual sentence is cited to a passage of an official document, and the pipeline
 abstains when the documents don't cover the question.
 
-> **Status:** a developer pipeline with command-line tools. There is no chat interface,
-> bot or public API yet; the FastAPI app only serves `/health`.
+> **Status:** a developer pipeline with command-line tools and a local chat CLI. There is
+> no bot or public API yet; the FastAPI app only serves `/health`.
 
 > **Disclaimer:** This is an independent informational tool, not an official government
 > service. Always verify eligibility and application details on the official scheme portal.
@@ -80,6 +80,22 @@ from the question answering above:
 Limits: the same author wrote the rules and their tests, so the review of the tables is the
 only independent check that a clause was read correctly. The PM-KISAN guidelines date from
 2020 and their 5-year window has ended. The follow-up questions are drafts, in English only.
+
+**Conversation** (`app/agent/`), a LangGraph graph behind a local chat CLI:
+
+- A router (`openai/gpt-oss-120b` on Groq, low reasoning, strict JSON) labels each new
+  message `info`, `eligibility` or `out_of_scope`. Info questions go to the answer pipeline
+  above, eligibility questions to the engine, and anything else gets a short refusal. Code,
+  not the model, works out which scheme to check and asks when it is unclear.
+- Answers to the eligibility questions (y/n, an option number, a State, an amount) are
+  parsed by code only and are never sent to the LLM. A check asks at most 20 questions.
+- Sessions are kept in memory only and expire after 30 minutes without a message.
+  Commands: `/start`, `/reset` (forget the conversation), `/cancel` (stop a check and show
+  the result so far).
+
+On the 119-message dev routing set, router_v2 refused no in-scope question and reached
+95.0% acceptable agreement. v2 was revised against this same set, so the figure is
+optimistic. Details in [eval/ROUTING.md](eval/ROUTING.md).
 
 ## Indexed documents
 
@@ -250,6 +266,13 @@ uv run python scripts/check_eligibility.py pmay_g --answers me.json --all
 uv run python scripts/check_eligibility.py pm_kisan --questions    # attributes for an answers file
 ```
 
+Chat in the terminal (calls Groq for routing and answers; nothing is written to disk):
+
+```powershell
+uv run python scripts/chat.py                               # type messages; /quit to end
+uv run python scripts/chat.py --script eval/chat_smoke.txt  # one message per line
+```
+
 Maintain the rules:
 
 ```powershell
@@ -265,6 +288,7 @@ uv run python -m eval.run_eval --retrieval-only          # retrieval metrics, no
 uv run python -m eval.run_eval                           # full answers (calls Groq)
 uv run python -m eval.run_judge --answer-run <RUN_ID>    # LLM judge over an answer run
 uv run python scripts/judge_spot_check.py <JUDGE_RUN_ID> --labeller <NAME>
+uv run python -m eval.run_routing                        # chat router on the dev routing set
 ```
 
 Full and judge runs pace themselves to Groq's rate limits, stop cleanly at the daily
