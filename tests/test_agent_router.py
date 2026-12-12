@@ -74,7 +74,25 @@ def test_router_settings(settings) -> None:  # noqa: ANN001
     assert settings.llm_reasoning_effort == "medium"  # the answer pipeline keeps its own
 
 
-def test_the_prompt_names_the_three_schemes_and_the_labels() -> None:
-    text = (PROMPT_DIR / "router_v1.md").read_text(encoding="utf-8")
+@pytest.mark.parametrize("version", ["router_v1", "router_v2"])
+def test_the_prompt_names_the_three_schemes_and_the_labels(version: str) -> None:
+    text = (PROMPT_DIR / f"{version}.md").read_text(encoding="utf-8")
     for word in ("PM-KISAN", "PMAY-U 2.0", "PMAY-G", '"eligibility"', '"info"', '"out_of_scope"'):
         assert word in text
+
+
+def test_every_allowed_prompt_version_has_a_file() -> None:
+    from typing import get_args
+
+    from app.config import Settings
+
+    versions = get_args(Settings.model_fields["router_prompt_version"].annotation)
+    assert versions == ("router_v1", "router_v2")
+    assert all((PROMPT_DIR / f"{v}.md").is_file() for v in versions)
+
+
+def test_the_v2_examples_are_not_routing_set_messages() -> None:
+    from eval.run_routing import load_cases
+
+    text = (PROMPT_DIR / "router_v2.md").read_text(encoding="utf-8")
+    assert not [c.id for c in load_cases() if f'"{c.message}"' in text]  # quoted examples

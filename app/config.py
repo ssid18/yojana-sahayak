@@ -106,7 +106,7 @@ class Settings(BaseSettings):
     llm_prompt_version: Literal["answer_v1", "answer_v2"] = "answer_v2"
 
     # --- Router: labels each new chat message (same model, its own effort and limit) ---
-    router_prompt_version: Literal["router_v1"] = "router_v1"
+    router_prompt_version: Literal["router_v1", "router_v2"] = "router_v2"
     router_reasoning_effort: Literal["low", "medium", "high"] = "low"
     router_max_completion_tokens: int = Field(default=1024, ge=64)
 
