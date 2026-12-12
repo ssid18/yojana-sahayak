@@ -32,11 +32,11 @@ def cases() -> list[rr.RoutingCase]:
 
 
 def test_the_routing_set(cases) -> None:  # noqa: ANN001
-    assert len(cases) == 119
+    assert len(cases) == 120
     dev = [c for c in cases if c.id.startswith("d")]
     assert len(dev) == 89 and not [c for c in cases if c.id.startswith("t")]
     by_label = {label: sum(c.expected == label for c in cases) for label in rr.LABELS}
-    assert by_label == {"info": 85, "eligibility": 19, "out_of_scope": 15}
+    assert by_label == {"info": 85, "eligibility": 19, "out_of_scope": 16}
     for case_id in ("d027", "d059", "d087"):
         assert next(c for c in cases if c.id == case_id).expected == "eligibility"
 
@@ -126,15 +126,15 @@ def test_a_run_and_its_summary(tmp_path: Path, cases, capsys) -> None:  # noqa: 
     run_dir = next(tmp_path.iterdir())
     assert run_dir.name.endswith("_dev_routing")
     rows = rr.read_rows(run_dir / "results.jsonl")
-    assert len(rows) == 119 and {r["got"] for r in rows} == set(rr.LABELS)
+    assert len(rows) == 120 and {r["got"] for r in rows} == set(rr.LABELS)
     summary = (run_dir / "summary.md").read_text(encoding="utf-8")
-    assert "- Exact label: 117/119 (98.3%)" in summary
-    assert "- Acceptable label (expected or also_ok): 118/119 (99.2%)" in summary
+    assert "- Exact label: 118/120 (98.3%)" in summary
+    assert "- Acceptable label (expected or also_ok): 119/120 (99.2%)" in summary
     assert "would be refused): 1" in summary
     assert f"- d027 WRONG: expected eligibility, got out_of_scope: {d027}" in summary
     assert "- d060 acceptable: expected info (also ok: eligibility), got eligibility" in summary
     assert "| eligibility | 0 | 18 | 1 | 0 |" in summary
-    assert "Tokens: 35700 in, 4760 out" in summary
+    assert "Tokens: 36000 in, 4800 out" in summary
     run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     assert len(run["routing_set_sha256"]) == 64 and run["prompt_version"] == "router_v1"
 
@@ -149,8 +149,8 @@ def test_a_limit_stops_the_run_and_resume_finishes_it(tmp_path: Path, cases) -> 
     assert len(rows) == 9 and cases[9].id not in {r["id"] for r in rows}  # retried later
     build, fake = make(labels)
     assert rr.main(["--out", str(tmp_path), "--resume", run_dir.name], make_router=build) == 0
-    assert fake.seen[0] == tenth and len(fake.seen) == 110
-    assert len(rr.read_rows(run_dir / "results.jsonl")) == 119
+    assert fake.seen[0] == tenth and len(fake.seen) == 111
+    assert len(rr.read_rows(run_dir / "results.jsonl")) == 120
 
 
 def test_errors_are_counted(tmp_path: Path, cases) -> None:  # noqa: ANN001
